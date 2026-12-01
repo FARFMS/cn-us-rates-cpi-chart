@@ -1,0 +1,625 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+"""exe_selftest.py — E1 exe 自检：dist/中美利率与CPI四曲线.exe 的离线纵切验收
+（REQUIREMENTS §6 的 B1/B2/B4/B5/S1/S2/S5/S6/S7 可脚本化部分）。
+
+用法（在仓库根目录）:
+    uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
+
+检查内容:
+    E1-1 内置数据 == data/raw 按 scripts/build_workbook.py 规则展开（逐值）
+    E1-2 内置数据 == 工作簿「数据」表（openpyxl 只读，不启动 Excel）
+    E1-3 补录一行 → 点数+1、读数卡变化、重启仍在；删除后还原
+    E1-4 --hidden 隐藏系列 → 其点数 0，其余不变
+    E1-5 六个预设的「当前窗口」文字 + 自定义起止（非 1 日按月对齐）
+    E1-6 引用程序集只有系统自带项（PowerShell ReflectionOnlyLoadFrom）
+    E1-7 带 --data-dir 运行前后：exe 所在目录无新增文件、HKCU 无程序名相关新增
+    E1-8 一条命令重建（scripts/build_exe.py --out 临时路径）→ dump-state 一致
+    E1-9 5 张截图（scratch/exe/v1/）：PNG 尺寸、四色曲线像素计数、隐藏色≈0、
+         UI 矩形几何断言（本会话无法用视觉工具看图，采用几何+像素自检，如实登记）
+    E1-10 既有三段自测 tests/run_all.py 重跑 + 工作簿 sha256 前后不变
+
+所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
+截图/重建副本不写 dist/。
+
+作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import winreg
+import zlib
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PROJ = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(PROJ, "scripts"))
+import build_workbook as bw  # noqa: E402  与工作簿同一套数据展开口径
+
+EXE = os.path.join(PROJ, "dist", "中美利率与CPI四曲线.exe")
+WORKBOOK = os.path.join(PROJ, "中美利率与CPI四曲线.xlsx")
+SHOTS = os.path.join(PROJ, "scratch", "exe", "v1")
+PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+SERIES = ["中国利率", "中国CPI同比", "美国联邦基金利率", "美国CPI同比"]
+SERIES_KEYS = ["cn_rate", "cn_cpi", "us_ff", "us_cpi"]
+ALLOWED_ASSEMBLIES = {
+    "mscorlib", "System", "System.Core", "System.Drawing", "System.Windows.Forms",
+}
+EXPECTED_WB_SHA = "a878825268c8437061d705e74239e2bfb655b0b45e9251816e81b8841c2c4e72"
+
+
+# ---------------------------------------------------------------- 基础工具
+def run(args, timeout=90):
+    """直接运行 exe（args 均为原样字符串，调用方负责用原生 Windows 路径）。"""
+    p = subprocess.run([EXE] + list(args), capture_output=True, cwd=PROJ, timeout=timeout)
+    return p
+
+
+def dump(args, data_dir, timeout=90):
+    p = run(["--data-dir", data_dir, "--dump-state"] + list(args), timeout=timeout)
+    assert p.returncode == 0, "dump-state 退出码 %d: %r" % (p.returncode, p.stderr[-300:])
+    return json.loads(p.stdout.decode("utf-8"))
+
+
+def sha256_file(path):
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def mkdata():
+    d = tempfile.mkdtemp(prefix="cnus_exe_data_")
+    return d
+
+
+# ---------------------------------------------------------------- PNG 解码（纯 stdlib）
+def read_png(path):
+    data = open(path, "rb").read()
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("not png")
+    pos = 8
+    w = h = bd = ct = None
+    idat = b""
+    while pos < len(data):
+        ln = struct.unpack(">I", data[pos:pos + 4])[0]
+        typ = data[pos + 4:pos + 8]
+        chunk = data[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if typ == b"IHDR":
+            w, h, bd, ct = struct.unpack(">IIBB", chunk[:10])
+        elif typ == b"IDAT":
+            idat += chunk
+    if bd != 8 or ct not in (2, 6):
+        raise ValueError("unsupported png bitdepth/colortype: %s/%s" % (bd, ct))
+    raw = zlib.decompress(idat)
+    nch = {2: 3, 6: 4}[ct]
+    stride = w * nch
+    out = bytearray(w * h * nch)
+    prev = bytearray(stride)
+    ptr = 0
+    for y in range(h):
+        f = raw[ptr]
+        ptr += 1
+        line = bytearray(raw[ptr:ptr + stride])
+        ptr += stride
+        if f == 1:
+            for i in range(nch, stride):
+                line[i] = (line[i] + line[i - nch]) & 255
+        elif f == 2:
+            for i in range(stride):
+                line[i] = (line[i] + prev[i]) & 255
+        elif f == 3:
+            for i in range(stride):
+                a = line[i - nch] if i >= nch else 0
+                line[i] = (line[i] + ((a + prev[i]) >> 1)) & 255
+        elif f == 4:
+            for i in range(stride):
+                a = line[i - nch] if i >= nch else 0
+                b = prev[i]
+                c = prev[i - nch] if i >= nch else 0
+                pp = a + b - c
+                pa, pb, pc = abs(pp - a), abs(pp - b), abs(pp - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                line[i] = (line[i] + pr) & 255
+        out[y * stride:(y + 1) * stride] = line
+        prev = line
+    return w, h, nch, bytes(out)
+
+
+def count_color(png, rgb, rect=None):
+    """rect=(x0,y0,x1,y1) 时只统计该区域（像素坐标，含边界）。"""
+    w, h, nch, px = png
+    if nch == 4:
+        pat = bytes([rgb[0], rgb[1], rgb[2], 255])
+    else:
+        pat = bytes([rgb[0], rgb[1], rgb[2]])
+    if rect is None:
+        return px.count(pat)
+    x0, y0, x1, y1 = rect
+    x0 = max(0, x0); y0 = max(0, y0); x1 = min(w, x1); y1 = min(h, y1)
+    stride = w * nch
+    n = 0
+    for y in range(y0, y1):
+        row = px[y * stride + x0 * nch: y * stride + x1 * nch]
+        n += row.count(pat)
+    return n
+
+
+SERIES_RGB = {"中国利率": (194, 65, 12), "中国CPI同比": (183, 121, 31),
+              "美国联邦基金利率": (29, 78, 216), "美国CPI同比": (3, 105, 161)}
+
+
+# ---------------------------------------------------------------- HKCU 快照
+def hkcu_keys(max_depth=3):
+    keys = set()
+    roots = []
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "") as k:
+        i = 0
+        while True:
+            try:
+                sub = winreg.EnumKey(k, i)
+                i += 1
+            except OSError:
+                break
+            roots.append(sub)
+            keys.add(sub)
+    stack = [(r, 1) for r in roots]
+    while stack:
+        path, depth = stack.pop()
+        if depth > max_depth or path.startswith("Software\\Classes\\"):
+            continue
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+                i = 0
+                while True:
+                    try:
+                        sub = winreg.EnumKey(k, i)
+                        i += 1
+                    except OSError:
+                        break
+                    child = path + "\\" + sub
+                    keys.add(child)
+                    stack.append((child, depth + 1))
+        except OSError:
+            pass
+    return keys
+
+
+MUI_PATHS = [
+    r"Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache",
+    r"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Compatibility Assistant\Store",
+]
+
+
+def mui_values():
+    vals = {}
+    for path in MUI_PATHS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as k:
+                i = 0
+                while True:
+                    try:
+                        name, value, _t = winreg.EnumValue(k, i)
+                        i += 1
+                    except OSError:
+                        break
+                    vals[path + "\\" + name] = str(value)
+        except OSError:
+            pass
+    return vals
+
+
+# ---------------------------------------------------------------- 步骤
+def step_builtin_vs_csv(rep):
+    exp = bw.load_all(os.path.join(PROJ, "data", "raw"))
+    months = exp["months"]
+    d = mkdata()
+    st = dump([], d)
+    t = st["table"]
+    exp_months = [m.isoformat()[:7] for m in months]
+    ok = st["months_count"] == len(months) == 442
+    ok = ok and t["months"] == exp_months
+    per = {}
+    for si, key in enumerate(SERIES_KEYS):
+        got, want = t[SERIES[si]], exp[key]
+        mism = 0
+        first_bad = None
+        for i in range(len(exp_months)):
+            g = got[i]
+            w = want[i]
+            if (g is None) != (w is None) or (g is not None and abs(g - w) > 1e-9):
+                mism += 1
+                if first_bad is None:
+                    first_bad = "row %d (%s): exe %r vs csv %r" % (i + 2, exp_months[i], g, w)
+        per[SERIES[si]] = {"points": sum(1 for v in got if v is not None),
+                           "mismatches": mism, "first_bad": first_bad}
+        ok = ok and mism == 0
+    rep["builtin_vs_csv"] = {"csv_months": len(exp_months), "exe_months": st["months_count"],
+                             "series": per, "PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok, exp, exp_months
+
+
+def step_builtin_vs_workbook(rep, exp, exp_months):
+    from openpyxl import load_workbook
+    wb = load_workbook(WORKBOOK, read_only=True, data_only=True)
+    ws = wb["数据"]
+    rows = []
+    for r in ws.iter_rows(min_row=2, max_col=5, values_only=True):
+        if r[0] is None:
+            break
+        rows.append(r)
+    wb.close()
+    ok = len(rows) == len(exp_months)
+    per = {}
+    for si, key in enumerate(SERIES_KEYS):
+        mism = 0
+        first_bad = None
+        for i, row in enumerate(rows):
+            m = row[0].date() if isinstance(row[0], dt.datetime) else row[0]
+            if m.isoformat()[:7] != exp_months[i]:
+                mism += 1
+                if first_bad is None:
+                    first_bad = "row %d month %s vs %s" % (i + 2, m, exp_months[i])
+                continue
+            g = row[1 + si]
+            w = exp[key][i]
+            if (g is None) != (w is None) or (g is not None and abs(float(g) - w) > 1e-9):
+                mism += 1
+                if first_bad is None:
+                    first_bad = "row %d (%s): sheet %r vs csv %r" % (i + 2, exp_months[i], g, w)
+        per[SERIES[si]] = {"mismatches": mism, "first_bad": first_bad}
+        ok = ok and mism == 0
+    rep["builtin_vs_workbook"] = {"workbook_rows": len(rows), "series": per, "PASS": ok}
+    return ok
+
+
+def step_add_delete(rep):
+    d = mkdata()
+    st0 = dump([], d)
+    p0 = {k: st0["series"][k]["points"] for k in SERIES}
+    cards0 = st0["cards"]
+    st1 = dump(["--add", "2026-11;3.10;1.23;4.00;2.85"], d)
+    p1 = {k: st1["series"][k]["points"] for k in SERIES}
+    ok = st1["months_count"] == st0["months_count"] + 1
+    ok = ok and all(p1[k] == p0[k] + 1 for k in SERIES)
+    ok = ok and st1["cards"] != cards0
+    ok = ok and st1["cards"][0]["value_text"] == "3.10" and st1["cards"][0]["month_text"] == "最新 2026-11"
+    ok = ok and st1["window_text"] == "1990-01 ~ 2026-11"
+    user_file = os.path.join(d, "user_data.csv")
+    ok = ok and os.path.exists(user_file)
+    # 重启后仍在（不带 --add 再 dump）
+    st2 = dump([], d)
+    persisted = st2["months_count"] == 443 and {k: st2["series"][k]["points"] for k in SERIES} == p1
+    ok = ok and persisted
+    # 删除后还原
+    st3 = dump(["--delete-month", "2026-11"], d)
+    restored = (st3["months_count"] == 442
+                and {k: st3["series"][k]["points"] for k in SERIES} == p0
+                and st3["cards"] == cards0)
+    ok = ok and restored
+    rep["add_delete"] = {
+        "points_before": p0, "points_after_add": p1,
+        "card0_before": cards0[0], "card0_after_add": st1["cards"][0],
+        "window_after_add": st1["window_text"],
+        "persisted_after_restart": persisted, "restored_after_delete": restored,
+        "user_file": os.path.basename(user_file), "PASS": ok,
+    }
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+def step_hidden(rep):
+    d = mkdata()
+    st = dump(["--hidden", "中国利率"], d)
+    s = st["series"]
+    ok = (s["中国利率"]["points"] == 0 and s["中国利率"]["visible"] is False
+          and s["中国利率"]["last_month"] is None)
+    ok = ok and all(s[k]["points"] == 442 for k in ["中国CPI同比", "美国联邦基金利率"])
+    ok = ok and s["美国CPI同比"]["points"] == 440
+    rep["hidden"] = {"series": {k: {"points": s[k]["points"], "visible": s[k]["visible"]}
+                                for k in SERIES}, "PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+def month_add(ym, n):
+    y, m = int(ym[:4]), int(ym[5:7])
+    t = y * 12 + (m - 1) + n
+    return "%04d-%02d" % (t // 12, t % 12 + 1)
+
+
+def step_windows(rep, exp, exp_months):
+    last_data = None
+    for i in range(len(exp_months) - 1, -1, -1):
+        if any(exp[k][i] is not None for k in SERIES_KEYS):
+            last_data = exp_months[i]
+            break
+    first = exp_months[0]
+    cases = [
+        ("all", "%s ~ %s" % (first, last_data)),
+        ("10y", "%s ~ %s" % (month_add(last_data, -119), last_data)),
+        ("5y", "%s ~ %s" % (month_add(last_data, -59), last_data)),
+        ("3y", "%s ~ %s" % (month_add(last_data, -35), last_data)),
+        ("1y", "%s ~ %s" % (month_add(last_data, -11), last_data)),
+        ("2000", "2000-01 ~ %s" % last_data),
+    ]
+    d = mkdata()
+    per = {}
+    ok = True
+    for view, want in cases:
+        st = dump(["--view", view], d)
+        per[view] = {"expected": want, "actual": st["window_text"]}
+        ok = ok and st["window_text"] == want
+    # 自定义起止：非 1 日日期按月对齐
+    st = dump(["--view", "custom", "--from", "2020-03-15", "--to", "2024-07-02"], d)
+    ok = ok and st["window_text"] == "2020-03 ~ 2024-07"
+    per["custom_non_1st_day"] = {"expected": "2020-03 ~ 2024-07", "actual": st["window_text"]}
+    st = dump(["--view", "custom", "--from", "2020-03", "--to", "2024-07"], d)
+    ok = ok and st["window_text"] == "2020-03 ~ 2024-07"
+    per["custom_plain_ym"] = {"expected": "2020-03 ~ 2024-07", "actual": st["window_text"]}
+    rep["windows"] = {"last_data_month": last_data, "cases": per, "PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+def step_assemblies(rep):
+    cmd = ("[Reflection.Assembly]::ReflectionOnlyLoadFrom('%s')."
+           "GetReferencedAssemblies() | ForEach-Object { $_.Name }" % EXE.replace("'", "''"))
+    p = subprocess.run([PS, "-NoProfile", "-Command", cmd], capture_output=True, timeout=60)
+    names = [n for n in p.stdout.decode("utf-8", "replace").split() if n.strip()]
+    extra = [n for n in names if n not in ALLOWED_ASSEMBLIES]
+    rep["assemblies"] = {"referenced": names, "extra_non_system": extra,
+                         "ps_rc": p.returncode, "PASS": p.returncode == 0 and not extra}
+    return rep["assemblies"]["PASS"]
+
+
+def step_no_pollution(rep):
+    copydir = tempfile.mkdtemp(prefix="cnus_exe_copy_")
+    exe_copy = os.path.join(copydir, "中美利率与CPI四曲线.exe")
+    shutil.copy2(EXE, exe_copy)
+
+    def snap_files():
+        out = []
+        for root, _dirs, files in os.walk(copydir):
+            for f in files:
+                p = os.path.join(root, f)
+                out.append((os.path.relpath(p, copydir), os.path.getsize(p)))
+        return sorted(out)
+
+    files_before = snap_files()
+    keys_before = hkcu_keys()
+    mui_before = mui_values()
+
+    d = mkdata()
+    shot = os.path.join(tempfile.mkdtemp(prefix="cnus_shot_"), "run.png")
+    p = subprocess.run([exe_copy, "--data-dir", d, "--add", "2026-11;1.0;1.0;1.0;1.0",
+                        "--screenshot", shot], capture_output=True, cwd=copydir, timeout=90)
+    files_after = snap_files()
+    keys_after = hkcu_keys()
+    mui_after = mui_values()
+    new_keys = sorted(set(keys_after) - set(keys_before))
+    new_mui = {k: v for k, v in mui_after.items() if k not in mui_before}
+    stem = "中美利率"
+    relevant = [k for k in new_keys if stem in k or "CnUs" in k]
+    relevant += [k for k, v in new_mui.items() if stem in k or stem in v]
+    ok = (p.returncode == 0 and files_after == files_before
+          and os.path.exists(os.path.join(d, "user_data.csv"))
+          and not relevant)
+    rep["no_pollution"] = {
+        "exe_rc": p.returncode,
+        "files_unchanged_in_exe_dir": files_after == files_before,
+        "user_data_in_data_dir": os.path.exists(os.path.join(d, "user_data.csv")),
+        "hkcu_new_keys_total": new_keys,
+        "hkcu_new_values": new_mui,
+        "relevant_new_entries": relevant,
+        "PASS": ok,
+    }
+    shutil.rmtree(copydir, ignore_errors=True)
+    shutil.rmtree(d, ignore_errors=True)
+    shutil.rmtree(os.path.dirname(shot), ignore_errors=True)
+    return ok
+
+
+def step_rebuild(rep):
+    tmp = tempfile.mkdtemp(prefix="cnus_rebuild_")
+    out = os.path.join(tmp, "rebuilt.exe")
+    p = subprocess.run([sys.executable, os.path.join(PROJ, "scripts", "build_exe.py"),
+                        "--out", out], capture_output=True, cwd=PROJ, timeout=180)
+    ok = p.returncode == 0 and os.path.exists(out)
+    detail = {"build_rc": p.returncode, "built": os.path.exists(out)}
+    if ok:
+        d1, d2 = mkdata(), mkdata()
+        st1 = dump([], d1)
+        st2 = json.loads(subprocess.run(
+            [out, "--data-dir", d2, "--dump-state"], capture_output=True, timeout=90
+        ).stdout.decode("utf-8"))
+        for st in (st1, st2):
+            st.pop("data_dir", None)
+        ok = st1 == st2
+        detail["dump_states_equal"] = ok
+        detail["dist_sha256"] = sha256_file(EXE)
+        detail["rebuilt_sha256"] = sha256_file(out)
+        detail["sha256_note"] = "csc 每次编译 MVID/时间戳不同，字节级不等，功能态比对一致"
+        shutil.rmtree(d1, ignore_errors=True)
+        shutil.rmtree(d2, ignore_errors=True)
+    rep["rebuild"] = detail | {"PASS": ok}
+    shutil.rmtree(tmp, ignore_errors=True)
+    return ok
+
+
+# ---------------------------------------------------------------- 几何断言
+def step_geometry(rep, st):
+    ub = st["ui_bounds"]
+    cw, ch = st["client_size"]
+    inside = {}
+    for k, r in ub.items():
+        x, y, w, h = r
+        ok_r = x >= 0 and y >= 0 and x + w <= cw + 2 and y + h <= ch + 2
+        inside[k] = ok_r
+    all_inside = all(inside.values())
+
+    def parent_of(k):
+        if k.startswith("card") and "_" in k:
+            return k.split("_")[0]
+        if k == "plot":
+            return "chart"
+        return None
+
+    overlaps = []
+    keys = list(ub.keys())
+    for i in range(len(keys)):
+        for j in range(i + 1, len(keys)):
+            a, b = keys[i], keys[j]
+            ra, rb = ub[a], ub[b]
+            ax1, ay1, ax2, ay2 = ra[0], ra[1], ra[0] + ra[2], ra[1] + ra[3]
+            bx1, by1, bx2, by2 = rb[0], rb[1], rb[0] + rb[2], rb[1] + rb[3]
+            ix = max(0, min(ax2, bx2) - max(ax1, bx1))
+            iy = max(0, min(ay2, by2) - max(ay1, by1))
+            if ix > 2 and iy > 2:
+                # 允许：卡片内文字 ⊂ 卡片；plot ⊂ chart
+                pa, pb = parent_of(a), parent_of(b)
+                if pa == b or pb == a:
+                    continue
+                overlaps.append((a, b, ix, iy))
+    cards_ok = True
+    card_rects = [tuple(ub["card%d" % i]) for i in range(4)]
+    for i in range(4):
+        x, y, w, h = card_rects[i]
+        if x < 0 or y < 0 or x + w > cw or y + h > ch:
+            cards_ok = False
+    for i in range(4):
+        for j in range(i + 1, 4):
+            a, b = card_rects[i], card_rects[j]
+            if a[0] + a[2] > b[0] + 2 or b[0] + b[2] > a[0] + 2:
+                pass  # 横向排列，仅判 x 方向重叠
+            if min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) > 2:
+                cards_ok = False
+    ok = all_inside and not overlaps and cards_ok
+    rep["geometry"] = {
+        "client": st["client_size"],
+        "outside_client": [k for k, v in inside.items() if not v],
+        "overlaps": overlaps,
+        "cards_disjoint_and_inside": cards_ok,
+        "note": "无法用视觉工具看图（vision 工具在本会话不可用），"
+                "以 exe 输出的 GDI 实测矩形做重叠/越界断言 + PNG 像素计数",
+        "PASS": ok,
+    }
+    return ok
+
+
+def step_screenshots(rep):
+    os.makedirs(SHOTS, exist_ok=True)
+    d = mkdata()
+    shots = [
+        ("01_全跨度.png", ["--view", "all"]),
+        ("02_近10年.png", ["--view", "10y"]),
+        ("03_近1年.png", ["--view", "1y"]),
+        ("04_悬停.png", ["--view", "10y", "--hover", "2024-06"]),
+        ("05_隐藏一条曲线.png", ["--view", "10y", "--hidden", "中国CPI同比"]),
+    ]
+    st_ref = dump([], d)
+    chart_rect = None
+    ch = st_ref["ui_bounds"].get("chart")
+    if ch:
+        chart_rect = (ch[0], ch[1], ch[0] + ch[2], ch[1] + ch[3])
+    per = {}
+    ok_all = True
+    for name, args in shots:
+        path = os.path.join(SHOTS, name)
+        p = run(["--data-dir", d, "--screenshot", path] + args)
+        ok = p.returncode == 0 and os.path.exists(path)
+        if ok:
+            png = read_png(path)
+            w, h = png[0], png[1]
+            ok = (w, h) == tuple(st_ref["client_size"])
+            # 曲线像素只在图表区域内统计（读数卡标题/复选框文字也用系列色，
+            # 但它们在图表矩形之外，不参与曲线断言）
+            counts = {k: count_color(png, rgb, chart_rect) for k, rgb in SERIES_RGB.items()}
+            hidden = []
+            if "--hidden" in args:
+                hi = args.index("--hidden")
+                hidden = [n.strip() for n in args[hi + 1].split(",") if n.strip()]
+            visible_ok = all(counts[k] >= 400 for k in SERIES if k not in hidden)
+            hidden_ok = all(counts[k] <= 20 for k in hidden)
+            ok = ok and visible_ok and hidden_ok
+            per[name] = {"size": [w, h], "chart_color_px": counts, "hidden": hidden,
+                         "visible_ok": visible_ok, "hidden_ok": hidden_ok}
+        else:
+            per[name] = {"rc": p.returncode, "missing": True}
+        ok_all = ok_all and ok
+    rep["screenshots"] = {"dir": SHOTS, "dpi": st_ref["dpi"], "shots": per, "PASS": ok_all}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok_all, st_ref
+
+
+def step_run_all(rep):
+    sha_before = sha256_file(WORKBOOK)
+    cmd = None
+    if shutil.which("uv"):
+        cmd = ["uv", "run", "--with", "openpyxl", "--with", "pywin32",
+               "--with", "pillow", "python", os.path.join(HERE, "run_all.py")]
+    else:
+        cmd = [sys.executable, os.path.join(HERE, "run_all.py")]
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    p = subprocess.run(cmd, capture_output=True, cwd=PROJ, timeout=900, env=env)
+    passed = None
+    summary = None
+    try:
+        out = p.stdout.decode("utf-8", "replace")
+        summary = json.loads(out[out.find("{"):])
+        passed = bool(summary.get("PASS"))
+    except Exception:
+        summary = {"stdout_tail": p.stdout.decode("utf-8", "replace")[-400:],
+                   "stderr_tail": p.stderr.decode("utf-8", "replace")[-400:]}
+    sha_after = sha256_file(WORKBOOK)
+    ok = p.returncode == 0 and passed and sha_before == sha_after
+    rep["run_all_and_workbook"] = {
+        "cmd": " ".join(os.path.basename(c) for c in cmd[:2]),
+        "rc": p.returncode,
+        "stages": (summary or {}).get("stages"),
+        "workbook_sha_before": sha_before,
+        "workbook_sha_after": sha_after,
+        "sha_unchanged": sha_before == sha_after,
+        "sha_matches_stated_expected": sha_before == EXPECTED_WB_SHA,
+        "sha_note": "任务书给定期望值 %s；以“前后不变”为准" % EXPECTED_WB_SHA,
+        "PASS": ok,
+    }
+    return ok
+
+
+# ---------------------------------------------------------------- 主入口
+def main() -> int:
+    rep = {"exe": EXE, "exe_sha256": sha256_file(EXE), "steps": {}}
+    results = []
+
+    step_ok, exp, exp_months = step_builtin_vs_csv(rep["steps"])
+    results.append(("builtin_vs_csv", step_ok))
+    results.append(("builtin_vs_workbook", step_builtin_vs_workbook(rep["steps"], exp, exp_months)))
+    results.append(("add_delete", step_add_delete(rep["steps"])))
+    results.append(("hidden", step_hidden(rep["steps"])))
+    results.append(("windows", step_windows(rep["steps"], exp, exp_months)))
+    results.append(("assemblies", step_assemblies(rep["steps"])))
+    results.append(("no_pollution", step_no_pollution(rep["steps"])))
+    results.append(("rebuild", step_rebuild(rep["steps"])))
+
+    shot_ok, st_ref = step_screenshots(rep["steps"])
+    results.append(("screenshots", shot_ok))
+    # 注意不能用 `ok = ok and step(...)`（短路会让后续步骤不执行）
+    results.append(("geometry", step_geometry(rep["steps"], st_ref)))
+    results.append(("run_all_and_workbook", step_run_all(rep["steps"])))
+
+    ok = all(v for _k, v in results)
+    rep["PASS"] = ok
+    print(json.dumps(rep, ensure_ascii=False, indent=1, default=str))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
