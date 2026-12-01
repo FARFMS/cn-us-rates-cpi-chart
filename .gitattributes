@@ -1,0 +1,5 @@
+# 所有文件按原始字节提交与检出，不做行尾转换。
+# 原因：data/raw/*.csv 与 data/raw/_download/ 证据文件的校验值记录在
+# docs/DATA_SOURCES_*.md 中，任何机器克隆后都必须与记录逐字节一致；
+# 行尾自动转换（core.autocrlf）会让同一文件在不同机器上得到不同的校验值。
+* -text
