@@ -29,6 +29,10 @@ namespace CnUs
         public static readonly Color ChartBg = Color.White;
         public static readonly Color HoverLine = Color.FromArgb(148, 163, 184);  // #94A3B8
         public static readonly Color Dim = Color.FromArgb(148, 163, 184);        // #94A3B8
+        // 独审建议 c：状态行警示色（失败/降级类）。#B45309 为中性琥珀，与四个系列色
+        // （#C2410C/#B7791F/#1D4ED8/#0369A1）均不重合，避免把“状态”误读为某个系列。
+        // 注：docs/DESIGN.md 在本轮写域之外，令牌先落在本文件，未同步进设计文档。
+        public static readonly Color Warning = Color.FromArgb(181, 83, 9);       // #B45309
 
         /// <summary>卡片底色：系列色 6% 混白（与工作簿 tint 一致）。</summary>
         public static Color Tint(Color c)

@@ -1,81 +1,118 @@
-# 中美利率与 CPI 四曲线（Excel 工作簿）
+# 中美利率与 CPI 四曲线（exe 单文件程序 + Excel 工作簿）
 
-一个无宏、无外部链接的 `.xlsx`：1990-01 至今中国利率 / 中国 CPI 同比 / 美国联邦
-基金利率 / 美国 CPI 同比四组月度数据 + 一张以时间为横轴的四曲线总览图。
-末尾追加新数据后，曲线与「最新读数」自动延伸——不需要任何操作。
+一个**双击即用**的 Windows 小程序 `dist/中美利率与CPI四曲线.exe`：1990-01 至今
+中国利率 / 中国 CPI 同比 / 美国联邦基金利率 / 美国 CPI 同比四组月度数据，以时间为
+横轴画四条曲线。不需要安装 Python、Excel 或任何运行库；不联网也能看图，联网只为
+更新数据。
 
 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 
-## 怎么用（三步）
+## 怎么用（收件人）
 
-1. **看**：打开 `中美利率与CPI四曲线.xlsx`，首屏就是全跨度四曲线 + 四个最新读数。
-   横轴为日期轴，刻度标签随区间自动疏密（全跨度约 3 年一格、近 1 年逐月）。
-   鼠标悬停曲线上的点，会弹出系列名、月份和数值。注意：这个提示由 Excel 的
-   **应用级**设置控制，不随工作簿文件走——对应「文件 → 选项 → 高级」里「图表」
-   分区的两个勾选框（英文版为 Show chart element names on hover 与
-   Show data point values on hover）。本机构建/验证时它们均为开启（经 COM 读
-   `Application.ShowChartTipNames` / `ShowChartTipValues`）；若你的 Excel 关掉了，
-   悬停就不会有提示。
-2. **缩**：`总览!C10` 下拉选区间（近 1 年 / 3 年 / 5 年 / 10 年 / 2000 年以来 /
-   全部）；选「自定义」后改 `E10`（起）`G10`（止）两个日期，图表坐标轴立即跟随。
-   第 14 行的四个复选框逐条控制曲线显隐。
-3. **加数据**：见下节。
+1. **双击 `中美利率与CPI四曲线.exe`**（Windows 10/11，无需管理员授权）。
+   首屏就是全跨度四曲线 + 四个最新读数卡。
+2. 鼠标悬停曲线看数值；滚轮缩放、拖动平移、双击复位；「预设」下拉切换
+   近 1/3/5/10 年、2000 年以来、全部（选「自定义」后起止年月变为可编辑）；
+   复选框逐条显隐曲线（隐藏项图例置灰）。
+3. 数据会**自动更新**：启动时后台自动检查一次，也可随时点蓝色「更新数据」按钮。
+   结果显示在按钮下方的状态行（不弹窗打断你）。
+4. 「添加数据」可手工补录一个月（填已有的月份则覆盖该值）；空值 = 该月曲线断开
+   （官方未发布），不会画成 0。
+5. 「恢复内置数据」：清空全部手工补录、**删除已下载的联网快照**，数据回到程序内置
+   版本（内置数据与仓库 `data/raw` 逐值一致，1990-01 起）。之后想再联网取最新，
+   点「更新数据」即可。
 
-## 怎么加新数据
+## 数据来源与口径（四列同工作簿，详见 docs/）
 
-1. 打开「数据」表。表头自 A1 起为：`月份 | 中国利率(%) | 中国CPI同比(%) | 美国联邦基金利率(%) | 美国CPI同比(%)`（数据从第 2 行起，一行一个月）。
-2. 找到最后一个有数值的行（如第 443 行 = 2026-10），在**下一行**（第 444 行）：
-   - `A444` 填下一个月的 1 日（如 `2026-11-01`，真日期，显示 `2026-11`）；
-   - `B444` / `D444` 填利率（两位小数），`C444` / `E444` 填 CPI 同比（一到两位小数）；
-   - 只填有官方新值的列，还没有的留空（空格=断线，不会画成 0）。
-   - 列格式已预置到第 2500 行：直接填数字即按列口径显示（填 3 显示「3.0」）。
-3. 回到「总览」：四条曲线、「最新读数」、区间范围**立即**更新。没有任何按钮、
-   没有宏、没有外部链接。填错了把该行清空即可恢复。
+| 列 | 口径 | 来源 |
+| --- | --- | --- |
+| 中国利率 | 一年期贷款基准利率；2019-08 起 1 年期 LPR；每月最后一天生效值 | 中国人民银行、中国货币网 |
+| 中国CPI同比 | 月度同比；1998 起国家统计局“上年同月=100”（1 月有值）；1990-01~1997-12 取 IMF（IFS）推算值（分段标注） | 国家统计局、IMF |
+| 美国联邦基金利率 | 有效联邦基金利率月度均值 | 纽约联储 / FRED（FEDFUNDS） |
+| 美国CPI同比 | CPIAUCSL（季调）指数的 12 个月同比 | 美国劳工统计局（BLS） |
 
-> 口径与来源（含中国 CPI 1990-01~1997-12 的 IMF 推算段说明）见工作簿「说明」表
-> 与 `docs/REQUIREMENTS.md`、`docs/DATA_SOURCES_CN.md`、`docs/DATA_SOURCES_US.md`。
+口径全文见 `docs/REQUIREMENTS.md`（A2–A8 假设），逐来源核对记录见
+`docs/DATA_SOURCES_CN.md` / `docs/DATA_SOURCES_US.md`。
 
-## 怎么重建（从 data/raw 一条命令）
+## 更新机制（程序只访问两个主机）
+
+程序本身不直连任何发布机构。本仓库（私有）的 GitHub Actions 定时任务
+**每 4 小时**跑一次取数脚本，比对后把数据快照（data.csv + meta.json + README）
+推送到**公开**快照仓库 `FARFMS/cn-us-rates-cpi-data`（只有数据与来源说明，
+无代码无凭据）。exe 联网更新时只访问：
+
+- `api.github.com`（查快照仓库最新提交号；失败时退回按分支名取）
+- `cdn.jsdelivr.net`（按提交号取快照——立即生效、响应带 immutable 缓存头）
+
+“实时”即官方发布后最迟约 4 小时进入快照，打开程序即最新。下载的快照经
+逐项校验（表头、逐月连续、数值、sha256、不早于当前数据）后存在用户数据目录
+`%LOCALAPPDATA%\中美利率与CPI四曲线`（`online_data.csv` / `online_meta.json`），
+坏快照一律拒绝并保留现有数据。
+
+### 状态行各类结果的含义
+
+| 状态行文案 | 含义 |
+| --- | --- |
+| 已更新：数据截至 …（来源：公共数据快照） | 取到更新的快照，曲线与读数已延伸并保存，重启仍在 |
+| 数据已是最新（截至 …） | 快照不比本地新——正常态，不是失败 |
+| 已取到公共快照（提交号查询受限…可能略有延迟） | 查提交号被限额/超时，已改按分支名取（CDN 约半日缓存），数据仍可用 |
+| 更新失败：无法连接网络（域名解析失败或网络不可达） | 断网或网络不可用——现有数据不受影响，恢复网络后重试 |
+| 更新失败：连接或读取超时 | 网络太慢——现有数据不受影响，稍后重试 |
+| 更新失败：快照尚未发布或地址不可用（HTTP …）/ 内容校验未通过（…） | 快照还没发布或内容损坏——已拒绝并保留现有数据 |
+| 本次快照：美国数据源（FRED/BLS）当时未取到，沿用既有数据 | 快照可用，但生成时美国一侧取数失败（哪一家会写明）；数据照常使用 |
+| 本地快照已损坏（…），已改用内置数据 | 上次下载的快照文件坏了——启动时忽略它，联网成功后自愈 |
+| 用户数据第 N 行格式不对，已忽略 | 手工补录文件里有坏行——好行不受影响 |
+
+失败与降级类状态行用暖色显示（正常态为灰色说明色）。
+
+## 重建与自测（开发者）
+
+```bash
+# 重建 exe（一条命令，Windows 自带 csc，零第三方依赖）
+uv run --with openpyxl --with pywin32 python scripts/build_exe.py
+
+# exe 离线自测（11 步：内置数据逐值、补录、显隐、窗口、程序集、无污染、
+# 一条命令重建等价、截图像素、几何、三段回归）
+uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
+
+# exe 联网自测（16 步：127.0.0.1 模拟服务覆盖成功/退回/坏数据/超时/预算/
+# 恢复内置/损坏自愈等 + 真实联网冒烟双态断言）
+uv run --with openpyxl --with pywin32 python tests/exe_online_test.py
+
+# 生成快照三件套（Actions 同一脚本；--check 只自检不写文件）
+python scripts/build_snapshot.py --check
+```
+
+## Excel 工作簿版本（并存交付物）
+
+`中美利率与CPI四曲线.xlsx`（无宏无外部链接）仍在仓库根目录：打开即看、
+末尾追加数据后曲线与「最新读数」自动延伸（「数据」表一行一个月，只填有官方
+新值的列）；`总览!C10` 选区间、第 14 行复选框控显隐。重建与三段自测：
 
 ```bash
 uv run --with openpyxl --with pywin32 python scripts/build_workbook.py
-# 或指定数据目录 / 输出路径（开发用）
-uv run --with openpyxl --with pywin32 python scripts/build_workbook.py \
-    --data-dir <数据目录> --out <输出.xlsx>
-```
-
-- 需要 Windows + Excel（COM 建图）。**重建时 Excel 窗口会短暂弹出**，属预期
-  （图表渲染布局需要可见窗口），结束自动关闭。
-- 产物：`中美利率与CPI四曲线.xlsx`（总览 / 数据 / 说明 / 计算（隐藏）四表）。
-- 输入契约：`data/raw/` 下四个 CSV（UTF-8 无 BOM，日期 `YYYY-MM-DD` 记当月 1 日），
-  中国利率为变化点表（按月展开为「当月最后一个自然日时生效的值」）。
-
-## 自测
-
-```bash
 uv run --with openpyxl --with pywin32 --with pillow python tests/run_all.py
 ```
 
-依次跑三段并汇总 PASS：
+（工作簿的详细用法与注意点见工作簿「说明」表。）
 
-| 脚本 | 检查 |
-| --- | --- |
-| `tests/verify_structure.py` | V1 结构：表序/维度/图表数、无 vbaProject、无 externalLinks、5 个定义名称、冻结表头、数据验证 |
-| `tests/verify_data.py` | V2 数据：逐行与四个 CSV 比对（行数、缺月位置、抽样值、数字格式、真日期、最新读数一致性） |
-| `tests/verify_com.py` | V3–V6 交互（真实 Excel）：追加一行→曲线/读数自动延伸；改区间→坐标轴边界跟随；切开关→系列点数变化；导出 PNG 做四色像素核对；原文件哈希前后不变 |
-
-## 仓库结构
+## 仓库结构（摘要）
 
 ```
-中美利率与CPI四曲线.xlsx   成品工作簿
-scripts/build_workbook.py  一条命令重建（openpyxl 建表 → COM 建图 → Excel 原生保存）
-scripts/fetch_us_data.py   美国数据取数（FRED FEDFUNDS / CPIAUCSL）
-scripts/fetch_cn_data.py   中国数据取数（人民银行 LPR 公告、国家统计局月度库、IMF IFS）
-data/raw/*.csv             四组月度数据（来源见 docs/DATA_SOURCES_*.md）
-data/raw/_download/        取数时的原始下载留档（50 件，可追溯证据）
-docs/REQUIREMENTS.md       需求与验收标准（A1–A8 假设、R1–R9）
-docs/DATA_SOURCES_CN.md    中国数据口径、来源机构与 URL
-docs/DATA_SOURCES_US.md    美国数据口径、来源机构与 URL
-docs/DESIGN.md             视觉设计取值与理由
-tests/                     可重跑自检（如上表）
+dist/中美利率与CPI四曲线.exe   成品程序（单文件）
+app/*.cs                       C# 5 / .NET 4.8 源码（零 NuGet；OnlineUpdate.cs 为联网更新）
+scripts/build_exe.py           一条命令重建 exe
+scripts/build_workbook.py      一条命令重建工作簿
+scripts/build_snapshot.py      生成快照三件套（data.csv / meta.json / README.md）
+scripts/fetch_cn_data.py 等    取数脚本（只写 data/raw；Actions 与本地共用）
+.github/workflows/update-snapshot.yml  每 4 小时的快照发布定时任务
+data/raw/*.csv                 四组月度数据（快照与 exe 内置数据同源同口径）
+data/raw/_download/            取数原始下载留档（可追溯证据）
+tests/exe_selftest.py          exe 离线自测
+tests/exe_online_test.py       exe 联网自测（模拟服务 + 真实冒烟）
+tests/run_all.py 等            工作簿三段自测（structure / data / com）
+docs/                          需求（REQUIREMENTS）、口径（DATA_SOURCES_*）、设计（DESIGN）
 ```
+
+> 私钥不落本机：快照发布用的部署密钥只存在于代码仓库的 Actions secrets，
+> 快照仓库与 exe 里都没有任何账号或密钥。

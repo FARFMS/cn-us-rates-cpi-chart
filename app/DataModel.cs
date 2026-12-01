@@ -274,6 +274,14 @@ namespace CnUs
             Remerge();
         }
 
+        /// <summary>「恢复内置数据」（独审 I-1①）：清空在线层并重新合并——
+        /// 数据真正回退到纯内置（用户补录由 ClearUserRows 另行清空）。</summary>
+        public void ClearOnline()
+        {
+            _online = new List<MonthRow>();
+            Remerge();
+        }
+
         private static void Overlay(Dictionary<int, MonthRow> m, List<MonthRow> list)
         {
             foreach (MonthRow r in list)

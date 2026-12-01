@@ -38,6 +38,7 @@ namespace CnUs
         private string _windowText = "";
         private int _intendedHover = -1;   // --hover 指定的悬停（无头渲染用）
         private bool _updating;            // 联网更新进行中（防重入）
+        private bool _updateStatusWarn;    // 状态行是否用警示色（独审建议 c）
 
         /// <summary>启动时是否后台自动检查更新（B2）。无头模式（--dump-state /
         /// --screenshot）不置 true——离线自测不联网、截图不受网络抖动影响。</summary>
@@ -75,18 +76,38 @@ namespace CnUs
             _chart.ViewChanged += delegate { UpdateWindowLabel(); };
             _cboPreset.SelectedItem = "全部";
             RefreshAll();
-            string note = UserNote();
-            if (note != null) _lblUpdate.Text = note;
-            if (_online.LastStatus != null) _lblUpdate.Text = CombineStatus(note, _online.LastStatus);
+            // 启动状态行（独审 M-5：本地快照损坏不再静默——先说损坏，再说用户数据问题）
+            SetStartupStatus();
             // B2：启动时后台自动检查更新（AutoCheckOnStartup 由 Program 在交互模式置
             // true；Shown 时窗口已出现，取数不阻塞界面）。用户数据文件读不了/全坏
-            // 时先弹窗说明路径与原因（独审修订），再进入自动更新。
+            // 时先弹窗说明路径与原因（独审修订），再进入自动更新。「恢复内置数据」
+            // 已删除快照时（I-1①）本次会话跳过自动检查。
             Shown += delegate
             {
                 ShowUserDataProblemIfNeeded();
-                if (AutoCheckOnStartup) OnUpdateData();
+                if (AutoCheckOnStartup && !_online.Discarded) OnUpdateData();
             };
             Resize += delegate { LayoutAll(); };
+        }
+
+        /// <summary>启动时的状态行：本地快照损坏（M-5，警示色）｜ 用户数据坏行 ｜
+        /// --update-now 的联网结果（无头渲染用）。</summary>
+        private void SetStartupStatus()
+        {
+            string corrupt = null;
+            if (_online.LocalCorruptReason != null)
+                corrupt = "本地快照已损坏（" + _online.LocalCorruptReason + "），已改用内置数据";
+            string note = UserNote();
+            string online = _online.LastStatus;
+            string text = CombineStatus(CombineStatus(corrupt, note), online);
+            if (text == null || text.Length == 0) return;
+            _lblUpdate.Text = text;
+            // 警示色判定（独审 c）：本地快照损坏，或 --update-now 无头取数失败
+            // （成功/已是最新为正常灰；降级取到数据也属可用，保持灰）。
+            bool fetchFailed = _online.LastStatusKind != null
+                && _online.LastStatusKind != "updated" && _online.LastStatusKind != "uptodate";
+            _updateStatusWarn = corrupt != null || fetchFailed;
+            _lblUpdate.ForeColor = StatusColor(_updateStatusWarn);
         }
 
         /// <summary>测量用的 Graphics：--dpi 强制时按该分辨率创建（MeasureString 与
@@ -181,7 +202,7 @@ namespace CnUs
             _cboPreset.DropDownStyle = ComboBoxStyle.DropDownList;
             _cboPreset.Font = Theme.Font(10f);
             _cboPreset.Items.AddRange(new object[] { "近1年", "近3年", "近5年", "近10年", "2000年以来", "全部", "自定义" });
-            _cboPreset.SelectedIndexChanged += delegate { RefreshWindow(); };
+            _cboPreset.SelectedIndexChanged += delegate { RefreshWindow(); UpdateCustomEnabled(); };
 
             _lblFrom = new Label();
             _lblFrom.Text = "自定义起";
@@ -189,6 +210,7 @@ namespace CnUs
             _lblFrom.ForeColor = Theme.InkBody;
             _lblFrom.AutoSize = true;
             _lblFrom.BackColor = Color.Transparent;
+            _lblFrom.Enabled = false;   // 独审建议 d：预设生效时灰显，仅「自定义」可用
 
             _dtpFrom = new DateTimePicker();
             _dtpFrom.Format = DateTimePickerFormat.Custom;
@@ -197,6 +219,7 @@ namespace CnUs
             _dtpFrom.MinDate = new DateTime(1990, 1, 1);
             _dtpFrom.MaxDate = new DateTime(2099, 12, 1);
             _dtpFrom.Value = new DateTime(2018, 1, 1);
+            _dtpFrom.Enabled = false;   // 同上
             _dtpFrom.ValueChanged += delegate { if (IsCustom) RefreshWindow(); };
 
             _lblTo = new Label();
@@ -205,6 +228,7 @@ namespace CnUs
             _lblTo.ForeColor = Theme.InkBody;
             _lblTo.AutoSize = true;
             _lblTo.BackColor = Color.Transparent;
+            _lblTo.Enabled = false;     // 独审建议 d：预设生效时灰显，仅「自定义」可用
 
             _dtpTo = new DateTimePicker();
             _dtpTo.Format = DateTimePickerFormat.Custom;
@@ -213,6 +237,7 @@ namespace CnUs
             _dtpTo.MinDate = new DateTime(1990, 1, 1);
             _dtpTo.MaxDate = new DateTime(2099, 12, 1);
             _dtpTo.Value = new DateTime(2026, 10, 1);
+            _dtpTo.Enabled = false;     // 同上
             _dtpTo.ValueChanged += delegate { if (IsCustom) RefreshWindow(); };
 
             _lblWindow = new Label();
@@ -257,6 +282,15 @@ namespace CnUs
             _btnUpdate = new Button();
             _btnUpdate.Text = "更新数据";
             _btnUpdate.Font = Theme.Font(9f);
+            // 独审建议 b：主行动按钮做强调（深色底白字，与另两个白底描边按钮区分）；
+            // 令牌复用系列蓝 USFF #1D4ED8（不新增设计令牌）
+            _btnUpdate.FlatStyle = FlatStyle.Flat;
+            _btnUpdate.BackColor = Theme.USFF;
+            _btnUpdate.ForeColor = Color.White;
+            _btnUpdate.FlatAppearance.BorderColor = Theme.USFF;
+            _btnUpdate.FlatAppearance.BorderSize = 1;
+            _btnUpdate.FlatAppearance.MouseOverBackColor = Theme.USFF;
+            _btnUpdate.FlatAppearance.MouseDownBackColor = Theme.USFF;
             _btnUpdate.Click += delegate { OnUpdateData(); };
 
             _btnReset = new Button();
@@ -314,6 +348,17 @@ namespace CnUs
         private bool IsCustom
         {
             get { return object.Equals(_cboPreset.SelectedItem, "自定义"); }
+        }
+
+        /// <summary>独审建议 d：预设 ≠「自定义」时灰显「自定义起/止」（不可编辑），
+        /// 选「自定义」即启用——默认值不再以可编辑形态示人，避免误读。</summary>
+        private void UpdateCustomEnabled()
+        {
+            bool custom = IsCustom;
+            _dtpFrom.Enabled = custom;
+            _dtpTo.Enabled = custom;
+            _lblFrom.Enabled = custom;
+            _lblTo.Enabled = custom;
         }
 
         private void LayoutAll()
@@ -532,26 +577,47 @@ namespace CnUs
 
         private void OnResetData()
         {
+            if (_updating)
+            {
+                MessageBox.Show(this, "正在联网更新，请等它结束再恢复内置数据。", "恢复内置数据",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            // 独审 I-1①：名实相符——清补录 + 删除联网快照 + 数据真正回退内置。
+            // 之后仍可随时点「更新数据」重新联网（本次会话的启动自动检查已过，
+            // 不会再自动取回）。
             DialogResult r = MessageBox.Show(this,
-                "将删除全部用户补录行并恢复内置数据（不影响之后的联网更新）。继续？",
+                "将清空全部用户补录行、删除已下载的联网快照，数据恢复为程序内置版本。\n（不影响之后再点「更新数据」重新联网取最新。）继续？",
                 "恢复内置数据", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
             if (r == DialogResult.Yes)
             {
                 _store.ClearUserRows();
+                _online.DiscardSnapshot();
+                _store.ClearOnline();
                 RefreshAll();
+                _lblUpdate.Text = "已恢复内置数据（联网快照已删除；点「更新数据」可重新联网取最新）";
+                _updateStatusWarn = false;
+                _lblUpdate.ForeColor = StatusColor(false);
             }
+        }
+
+        /// <summary>状态行颜色（独审建议 c）：失败/降级类用警示色，成功/正常态保持灰。</summary>
+        private static Color StatusColor(bool warn)
+        {
+            return warn ? Theme.Warning : Theme.InkCaption;
         }
 
         /// <summary>联网更新（「更新数据」按钮与启动自动检查共用）：后台线程取数，
         /// 完成后回 UI 线程合并刷新。取数期间按钮禁用并显示「正在更新…」；
         /// 结果写状态行（成功：数据截至月份/快照生成时间/来源；失败：一句人话加重试
-        /// 提示，按 S4 区分原因），不弹阻塞对话框。失败不改变任何数据。</summary>
+        /// 提示，按 S4 区分原因，警示色），不弹阻塞对话框。失败不改变任何数据。</summary>
         private void OnUpdateData()
         {
             if (_updating) return;
             _updating = true;
             _btnUpdate.Enabled = false;
             _btnUpdate.Text = "正在更新…";
+            _lblUpdate.ForeColor = StatusColor(false);
             _lblUpdate.Text = "正在更新…（后台进行，可继续查看图表）";
             System.Threading.Thread worker = new System.Threading.Thread(delegate()
             {
@@ -571,7 +637,13 @@ namespace CnUs
                             RefreshAll();
                         }
                         // 更新结果与用户数据问题（若有）同屏呈现，互不顶掉
-                        _lblUpdate.Text = CombineStatus(UserNote(), msg);
+                        _updateStatusWarn = !ok;
+                        _lblUpdate.ForeColor = StatusColor(_updateStatusWarn);
+                        _lblUpdate.Text = CombineStatus(CombineStatus(
+                            _online.LocalCorruptReason != null
+                                ? "本地快照已损坏（" + _online.LocalCorruptReason + "），已改用内置数据"
+                                : null,
+                            UserNote()), msg);
                     });
                 }
                 catch (ObjectDisposedException) { }
@@ -699,6 +771,8 @@ namespace CnUs
             }
             b.Append(", \"data_file\": ").Append(File.Exists(_online.DataFilePath) ? "true" : "false");
             b.Append(", \"meta_file\": ").Append(File.Exists(_online.MetaFilePath) ? "true" : "false");
+            b.Append(", \"discarded\": ").Append(_online.Discarded ? "true" : "false");
+            b.Append(", \"local_corrupt\": ").Append(_online.LocalCorruptReason == null ? "null" : Json.Q(_online.LocalCorruptReason));
             b.Append("}");
             return b.ToString();
         }
@@ -773,6 +847,8 @@ namespace CnUs
             b.Append("  \"client_size\": [").Append(ClientSize.Width).Append(", ").Append(ClientSize.Height).Append("],\n");
             b.Append("  \"online\": ").Append(BuildOnlineJson()).Append(",\n");
             b.Append("  \"update_status\": ").Append(Json.Q(_lblUpdate.Text)).Append(",\n");
+            b.Append("  \"update_status_color\": ").Append(_updateStatusWarn ? "\"warn\"" : "\"normal\"").Append(",\n");
+            b.Append("  \"custom_range_enabled\": ").Append(_dtpFrom.Enabled ? "true" : "false").Append(",\n");
             b.Append("  \"user_data\": ").Append(BuildUserDataJson()).Append(",\n");
             b.Append("  \"update_button\": {\"enabled\": ")
              .Append(_btnUpdate.Enabled ? "true" : "false")

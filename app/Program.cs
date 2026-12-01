@@ -52,7 +52,7 @@ namespace CnUs
                 "  --dump-state                      向 stdout 输出 JSON 状态，退出码 0\n" +
                 "  --add <YYYY-MM;v;v;v;v>           补录一行（与「添加数据」按钮同一代码路径；空段=留空）\n" +
                 "  --delete-month <YYYY-MM>          删除该月的补录行\n" +
-                "  --reset-user-data                 清空全部补录行，恢复内置数据\n" +
+                "  --reset-user-data                 清空全部补录行并删除联网快照，恢复内置数据\n" +
                 "  --update-now                      启动时立即联网检查更新一次（与「更新数据」按钮同一代码路径）\n" +
                 "  --test-endpoint <http://127.0.0.1:端口>  离线测试钩子：用本地服务代替 api.github.com / cdn.jsdelivr.net（仅 127.0.0.1，不传则用正式地址）\n" +
                 "  --dpi <96|120|144|...>            测试钩子：强制布局按该 DPI 缩放（0/不传=跟随系统）\n" +
@@ -153,6 +153,8 @@ namespace CnUs
                 throw new UsageException("--test-endpoint 只接受 127.0.0.1 主机（离线测试钩子），实际 " + u.Host);
             if (u.UserInfo.Length > 0 || u.Query.Length > 0 || u.Fragment.Length > 0)
                 throw new UsageException("--test-endpoint 只接受纯主机[:端口] 形式，实际 " + val);
+            if (u.AbsolutePath != "/" && u.AbsolutePath.Length > 0)
+                throw new UsageException("--test-endpoint 不接受路径后缀（离线测试钩子只支持主机[:端口]），实际 " + val);
             return t;
         }
 
@@ -224,11 +226,16 @@ namespace CnUs
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "中美利率与CPI四曲线");
 
-            // 数据装配：内置（嵌入资源）→ 联网快照（已落盘的 online_data.csv，坏文件忽略）
-            // → 用户补录（本机文件）。--update-now 先联网取一次（与按钮同一代码路径），
-            // 成功后落盘，下面的 DataStore 构造即读到新快照。
+            // 数据装配：内置（嵌入资源）→ 联网快照（已落盘的 online_data.csv，坏文件忽略
+            // 并记录原因）→ 用户补录（本机文件）。
+            // --reset-user-data（独审 I-1①）：与「恢复内置数据」按钮同一语义——连带删除
+            // 落盘快照，数据真正回退内置（须在 DataStore 构造前执行）。
+            // --update-now：无头模式（--dump-state / --screenshot）先同步取一次再输出状态
+            // （测试契约）；交互模式（独审 M-3）不在窗口创建前同步取——并入启动后台自动
+            // 检查，既不阻塞出窗、也不会双重取数。
             OnlineDataProvider online = new OnlineDataProvider(dataDir, o.TestEndpoint);
-            if (o.UpdateNow)
+            if (o.ResetUserData) online.DiscardSnapshot();
+            if (o.UpdateNow && (o.DumpState || o.Screenshot != null))
             {
                 string updateStatus;
                 online.FetchLatest(out updateStatus);   // 失败不抛：保持现状，状态文字留给 dump/状态行
@@ -296,7 +303,8 @@ namespace CnUs
                 return 0;
             }
 
-            // 交互模式：启动后台自动检查更新（B2，不阻塞界面出现；无头模式不联网）
+            // 交互模式：启动后台自动检查更新（B2，不阻塞界面出现；无头模式不联网）。
+            // --update-now 在交互模式下也走这一条（独审 M-3：不重复取数）。
             form.AutoCheckOnStartup = true;
             Application.Run(form);
             return 0;

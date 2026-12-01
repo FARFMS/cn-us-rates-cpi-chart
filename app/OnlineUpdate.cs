@@ -202,20 +202,33 @@ namespace CnUs
         public NetFetchException(string category, string message) : base(message) { Category = category; }
     }
 
-    /// <summary>固定主机的 HTTPS GET（或测试端点的 HTTP GET）。响应上限 2MB；双超时。</summary>
+    /// <summary>固定主机的 HTTPS GET（或测试端点的 HTTP GET）。响应上限 2MB；双超时 +
+    /// 整体预算截止（deadline，独审 M-4：慢滴流响应也不能无限拖）。</summary>
     internal static class HttpFetch
     {
         public const string UserAgent = "CnUsRatesCPIChart/1.1";   // 只带程序名与版本，不带本机信息
         public const int MaxResponseBytes = 2 * 1024 * 1024;       // 单响应上限 2MB
         public const int ResponseHeaderTimeoutMs = 15000;          // 连接+响应头（≥5s 连接 + 10s 读取预算）
-        public const int StreamReadTimeoutMs = 10000;              // 响应流读取
+        public const int StreamReadTimeoutMs = 10000;              // 响应流单次读
 
-        public static byte[] Get(string url, string accept)
+        static HttpFetch()
+        {
+            // 独审 M-8：显式兜底允许 TLS 1.2（.NET 4.8 默认已含，只抬高不下调；
+            // 进程级全局设置，static 构造器线程安全，失败不致命——OS 默认仍会协商）
+            try { ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12; }
+            catch { }
+        }
+
+        /// <summary>GET 一个 URL。deadlineTick 为 Environment.TickCount 绝对时刻（0=不限）：
+        /// 请求发出前与响应流读取中途都会检查，超预算即中止（整体时长兜底）。</summary>
+        public static byte[] Get(string url, string accept, int deadlineTick)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             HttpWebResponse resp = null;
             try
             {
+                if (deadlineTick > 0 && Environment.TickCount > deadlineTick)
+                    throw new NetFetchException("timeout", "联网检查总时长超限");
                 req.Method = "GET";
                 req.UserAgent = UserAgent;
                 req.Accept = accept;
@@ -243,6 +256,8 @@ namespace CnUs
                         ms.Write(buf, 0, n);
                         if (ms.Length > MaxResponseBytes)
                             throw new NetFetchException("too_large", "响应超过 2MB 上限");
+                        if (deadlineTick > 0 && Environment.TickCount > deadlineTick)
+                            throw new NetFetchException("timeout", "联网检查总时长超限");   // 慢滴流兜底
                     }
                     return ms.ToArray();
                 }
@@ -366,12 +381,17 @@ namespace CnUs
         }
     }
 
-    /// <summary>data.csv 的逐项校验与解析（校验不过不产生任何行）。</summary>
+    /// <summary>data.csv 的逐项校验与解析（校验不过不产生任何行）。
+    /// 独审 M-6：除严格递增外，还校验逐月连续（无跳月）、首月不早于内置首月（不写死
+    /// 1990-01，随内置数据取）、末月不晚于“当前月 + 容差”（拒绝未来月）。</summary>
     internal static class SnapshotCsv
     {
         public const string Header = "month,cn_rate,cn_cpi,us_ff,us_cpi";
+        /// <summary>未来月容差：快照生成于 GitHub Actions（UTC），与本机时钟可能有小差；
+        /// 官方月度数据不可能发布未来月，超过当前月 2 个月即判损坏。</summary>
+        public const int FutureMonthTolerance = 2;
 
-        public static bool TryParse(byte[] bytes, List<MonthRow> rows, out string reason)
+        public static bool TryParse(byte[] bytes, List<MonthRow> rows, int minKey, int maxKey, out string reason)
         {
             rows.Clear();
             reason = null;
@@ -397,6 +417,21 @@ namespace CnUs
                 if (key <= prevKey)
                 {
                     reason = "月份不是严格递增（" + MonthUtil.Text(prevKey) + " 之后出现 " + p[0] + "）";
+                    return false;
+                }
+                if (prevKey != int.MinValue && key != prevKey + 1)
+                {
+                    reason = "月份不连续（" + MonthUtil.Text(prevKey) + " 之后跳到 " + p[0] + "，中间缺月）";
+                    return false;
+                }
+                if (li == 1 && key < minKey)
+                {
+                    reason = "首月 " + p[0] + " 早于内置数据首月 " + MonthUtil.Text(minKey);
+                    return false;
+                }
+                if (li == lines.Count - 1 && key > maxKey)
+                {
+                    reason = "末月 " + p[0] + " 晚于当前月容差上限 " + MonthUtil.Text(maxKey) + "（未来月）";
                     return false;
                 }
                 prevKey = key;
@@ -442,6 +477,8 @@ namespace CnUs
         public const string MetaFileName = "online_meta.json";
         public const string DefaultApiBase = "https://api.github.com";
         public const string DefaultCdnBase = "https://cdn.jsdelivr.net";
+        /// <summary>独审 M-4：单次 FetchLatest 的整体时长预算（含全部请求与响应流）。</summary>
+        public const int TotalBudgetMs = 45000;
 
         private readonly string _dir;
         private readonly string _apiBase;
@@ -454,6 +491,11 @@ namespace CnUs
         public OnlineMeta Meta { get { return _meta; } }
         public string LastStatus { get; private set; }
         public string LastStatusKind { get; private set; }
+        /// <summary>独审 M-5：启动时已落盘快照校验不过的原因（null = 正常）。</summary>
+        public string LocalCorruptReason;
+        /// <summary>独审 I-1①：用户已执行「恢复内置数据」——删除了落盘快照并清空在线层；
+        /// 本次会话的启动自动检查跳过（手动「更新数据」不受限，取回新快照即自动复位）。</summary>
+        public bool Discarded;
         public string DataFilePath { get { return Path.Combine(_dir, DataFileName); } }
         public string MetaFilePath { get { return Path.Combine(_dir, MetaFileName); } }
 
@@ -474,29 +516,75 @@ namespace CnUs
             return _cdnBase + "/gh/" + RepoSlug + "@" + refName + "/" + file;
         }
 
-        /// <summary>启动时读已落盘的快照；任何校验不过 → 视为无快照（继续用内置数据）。</summary>
+        /// <summary>启动时读已落盘的快照；任何校验不过 → 视为无快照（继续用内置数据），
+        /// 并把原因记入 LocalCorruptReason 供状态行说明（独审 M-5：不再静默）。</summary>
         private void LoadFromDisk()
         {
             _rows = new List<MonthRow>();
             _meta = null;
+            LocalCorruptReason = null;
             try
             {
-                if (!File.Exists(DataFilePath) || !File.Exists(MetaFilePath)) return;
+                if (!File.Exists(DataFilePath) || !File.Exists(MetaFilePath)) return;   // 文件缺失=正常态
                 byte[] data = File.ReadAllBytes(DataFilePath);
                 byte[] metaBytes = File.ReadAllBytes(MetaFilePath);
+                int minKey, maxKey;
+                SnapshotBounds(out minKey, out maxKey);
                 List<MonthRow> rows = new List<MonthRow>();
                 string reason;
-                if (!SnapshotCsv.TryParse(data, rows, out reason)) return;
+                if (!SnapshotCsv.TryParse(data, rows, minKey, maxKey, out reason))
+                {
+                    LocalCorruptReason = "data.csv 校验未通过（" + reason + "）";
+                    return;
+                }
                 OnlineMeta meta;
-                if (!OnlineMeta.TryParse(metaBytes, out meta, out reason)) return;
-                if (!string.Equals(Sha256Hex(data), meta.DataSha256, StringComparison.OrdinalIgnoreCase)) return;
+                if (!OnlineMeta.TryParse(metaBytes, out meta, out reason))
+                {
+                    LocalCorruptReason = "meta.json 校验未通过（" + reason + "）";
+                    return;
+                }
+                if (!string.Equals(Sha256Hex(data), meta.DataSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    LocalCorruptReason = "data_sha256 与 data.csv 实际 sha256 不一致";
+                    return;
+                }
                 _rows = rows;
                 _meta = meta;
             }
-            catch
+            catch (Exception ex)   // 文件级失败（占用/编码/磁盘）：保留为无快照，记录原因
             {
-                // 读盘失败按“无快照”处理：不抛、不破坏内置数据
+                LocalCorruptReason = "读取失败（" + ex.GetType().Name + ": " + ex.Message + "）";
             }
+        }
+
+        /// <summary>快照月份上下界（独审 M-6）：下界=内置数据首月（不写死 1990-01），
+        /// 上界=当前月+容差（拒绝未来月）。</summary>
+        private static void SnapshotBounds(out int minKey, out int maxKey)
+        {
+            List<MonthRow> b = new BuiltInDataProvider().GetRows();
+            minKey = (b.Count > 0) ? b[0].MonthKey : MonthUtil.Key(1990, 1);
+            maxKey = MonthUtil.KeyOf(DateTime.Now) + SnapshotCsv.FutureMonthTolerance;
+        }
+
+        /// <summary>独审 I-1①：「恢复内置数据」用——删除落盘快照两文件与临时残留、
+        /// 清空内存在线层（调用方随后 DataStore.ClearOnline() 重新合并回纯内置）。
+        /// 之后手动「更新数据」仍可重新取回；取回成功时 Discarded 自动复位。</summary>
+        public void DiscardSnapshot()
+        {
+            try
+            {
+                TryDelete(DataFilePath);
+                TryDelete(MetaFilePath);
+                TryDelete(DataFilePath + ".tmp");
+                TryDelete(MetaFilePath + ".tmp");
+            }
+            catch { }
+            _rows = new List<MonthRow>();
+            _meta = null;
+            LocalCorruptReason = null;
+            LastStatus = null;
+            LastStatusKind = null;
+            Discarded = true;
         }
 
         private static string Sha256Hex(byte[] bytes)
@@ -529,12 +617,12 @@ namespace CnUs
 
         /// <summary>查最新提交号。返回 40 位小写十六进制；失败返回 null 且 failNote 带原因
         /// （超时 / HTTP 403 限额 / 格式不对等——此时调用方退回按 @main 取）。</summary>
-        private string QuerySha(out string failNote)
+        private string QuerySha(out string failNote, int deadlineTick)
         {
             failNote = null;
             try
             {
-                byte[] body = HttpFetch.Get(ShaUrl, "application/vnd.github.3.sha");
+                byte[] body = HttpFetch.Get(ShaUrl, "application/vnd.github.3.sha", deadlineTick);
                 if (body == null || body.Length == 0 || body.Length > 128) { failNote = "提交号响应异常"; return null; }
                 string t = Encoding.UTF8.GetString(body).Trim();
                 if (t.Length != 40) { failNote = "提交号长度应为 40，实际 " + t.Length; return null; }
@@ -553,14 +641,14 @@ namespace CnUs
         }
 
         /// <summary>按引用取 data.csv + meta.json 两个字节串；任一失败返回 null（err 带原因）。</summary>
-        private byte[][] FetchPair(string refName, out NetFetchException err)
+        private byte[][] FetchPair(string refName, out NetFetchException err, int deadlineTick)
         {
             err = null;
             byte[] data;
-            try { data = HttpFetch.Get(CdnFileUrl(refName, "data.csv"), "*/*"); }
+            try { data = HttpFetch.Get(CdnFileUrl(refName, "data.csv"), "*/*", deadlineTick); }
             catch (NetFetchException ex) { err = ex; return null; }
             byte[] meta;
-            try { meta = HttpFetch.Get(CdnFileUrl(refName, "meta.json"), "*/*"); }
+            try { meta = HttpFetch.Get(CdnFileUrl(refName, "meta.json"), "*/*", deadlineTick); }
             catch (NetFetchException ex) { err = ex; return null; }
             return new byte[][] { data, meta };
         }
@@ -590,17 +678,20 @@ namespace CnUs
         private bool FetchCore(out string status)
         {
             int baseline = ComputeBaselineKey();
+            // 独审 M-4：整体时长预算（查询提交号 + 取两件套 + 响应流全部计入；
+            // 每个请求发出前与流读取中途都会检查截止时刻）
+            int deadlineTick = Environment.TickCount + TotalBudgetMs;
 
             // 1) 查提交号（失败只降级：改按 @main 取，不算失败；@main 会被 CDN 缓存
             //    约 12 小时，状态里如实说明“可能略有延迟”）
             string shaFail;
-            string sha = QuerySha(out shaFail);
+            string sha = QuerySha(out shaFail, deadlineTick);
             string refName = (sha != null) ? sha : "main";
 
             // 2) 按引用取快照两件套（提交号可用时只取 @提交号——那是最新内容；
             //    查询失败时直接按 @main 取）
             NetFetchException err;
-            byte[][] pair = FetchPair(refName, out err);
+            byte[][] pair = FetchPair(refName, out err, deadlineTick);
             if (pair == null)
             {
                 status = DescribeNetError(err);
@@ -612,7 +703,9 @@ namespace CnUs
             // 3) 逐项校验（不过即拒绝，保留原数据）
             List<MonthRow> rows = new List<MonthRow>();
             string reason;
-            if (!SnapshotCsv.TryParse(dataBytes, rows, out reason))
+            int minKey, maxKey;
+            SnapshotBounds(out minKey, out maxKey);
+            if (!SnapshotCsv.TryParse(dataBytes, rows, minKey, maxKey, out reason))
             {
                 status = "更新失败：快照内容校验未通过（" + reason + "），已保留现有数据，可稍后重试。";
                 return Finish(false, "bad_content", status);
@@ -660,6 +753,8 @@ namespace CnUs
             }
             _rows = rows;
             _meta = meta;
+            Discarded = false;        // 重新采纳快照（I-1①：手动更新后「恢复内置」状态解除）
+            LocalCorruptReason = null;
 
             bool newer = snapKey > baseline;
             StringBuilder b = new StringBuilder(256);

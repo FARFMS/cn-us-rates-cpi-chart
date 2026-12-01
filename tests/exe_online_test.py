@@ -28,8 +28,15 @@
         dump-state）、文件未被改写、退出码 0；所有行都坏 → severe 标记（交互弹窗路径）
     O11 --dpi 96 / 144：布局按该 DPI 缩放，几何断言（全部在客户区内、无越界无重叠）
     O12 --zoom / --pan（与滚轮/拖动同一代码路径）：「当前窗口」文字随之变化
+    O13（独审 I-1①）「恢复内置数据」名实相符：清补录 + 删快照 + 回退内置 442、
+        重启仍内置、手动 --update-now 可重新取回
+    O14（独审 M-5）落盘快照损坏：启动状态行说明原因（警示色）并回退内置，
+        联网自愈后说明清除
+    O15（独审建议 d）预设生效时「自定义起/止」灰显，仅「自定义」可用
+    O16（独审 M-4）慢滴流：单次读不超时、整体预算 45s 在流读取中途掐断
     截图（scratch/exe/v2/）：更新成功态（本地模拟，注明模拟）/ 已是最新态（模拟）/
-    更新失败态（真实联网：快照仓库为空）
+    更新失败态（真实联网：快照仓库为空）；像素断言：强调按钮（独审 b）与
+    失败态警示色状态行（独审 c）
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%）。
 
@@ -48,6 +55,8 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.error
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.dirname(HERE)
@@ -160,6 +169,22 @@ class _Handler(http.server.BaseHTTPRequestHandler):
         if code == "HANG":
             time.sleep(90)   # 不响应：逼出 exe 的连接/读取超时
             return
+        if code == "DRIP":
+            # 慢滴流（独审 M-4 用例）：先发响应头与一小段正文，然后每 5 秒滴 1 字节
+            # ——单次读都在 10s 读写超时内，只有整体预算能掐断
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", "999999")
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+                self.wfile.flush()
+                while True:
+                    time.sleep(5)
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+            except Exception:
+                return
         if isinstance(body, str):
             body = body.encode("utf-8")
         self.send_response(code)
@@ -241,9 +266,11 @@ def step_success(rep, srv):
     d = mkdata()
     st = dump_update(d, srv.endpoint)
     idx10 = st["table"]["months"].index("2026-10")
-    ok = st["months_count"] == 443 and st["last_data_month"] == "2026-11"
-    ok = ok and st["online"]["status_kind"] == "updated"
-    ok = ok and st["online"]["last_month"] == "2026-11"
+    ok = (st["months_count"] == 443 and st["last_data_month"] == "2026-11"
+          and st["online"]["status_kind"] == "updated"
+          and st["update_status_color"] == "normal"          # 成功态保持灰（独审 c）
+          and st["custom_range_enabled"] is False            # 预设生效（独审 d）
+          and st["online"]["last_month"] == "2026-11")
     ok = ok and st["online"]["generated_at"] == GOOD_GENERATED_AT
     ok = ok and st["online"]["source_commit"] == GOOD_COMMIT
     ok = ok and "已更新" in st["online"]["status"] and "来源：公共数据快照" in st["online"]["status"]
@@ -284,6 +311,7 @@ def step_sha_refused_fallback(rep, srv):
     d = mkdata()
     st = dump_update(d, srv.endpoint)
     ok = (st["months_count"] == 443 and st["online"]["status_kind"] == "updated"
+          and st["update_status_color"] == "normal"          # 降级取到数据：可用，正常灰
           and "已取到公共快照" in st["online"]["status"]
           and "提交号查询受限" in st["online"]["status"]
           and "可能略有延迟" in st["online"]["status"])
@@ -318,6 +346,16 @@ def step_bad_content(rep, srv):
     # sha 不符（好数据 + 坏 sha 的 meta）
     bad_sha_meta = make_meta(data, len(lines) - 1, lines[-1].split(",")[0], bad_sha=True)
     cases.append(("sha_mismatch", data, bad_sha_meta))
+    # 月份跳月（独审 M-6：删掉 2020-06 一行——结构完好但中间缺月）
+    gapped = [l for l in lines if not l.startswith("2020-06,")]
+    bad_gap = ("\n".join(gapped) + "\n").encode("utf-8")
+    m_gap = make_meta(bad_gap, len(gapped) - 1, gapped[-1].split(",")[0])
+    cases.append(("month_gap", bad_gap, m_gap))
+    # 未来月（独审 M-6：追加远未来行 2027-06）
+    future = list(lines) + ["2027-06,3.0,1.0,3.0,2.0"]
+    bad_future = ("\n".join(future) + "\n").encode("utf-8")
+    m_future = make_meta(bad_future, len(future) - 1, future[-1].split(",")[0])
+    cases.append(("future_month", bad_future, m_future))
 
     for name, bad_data, bad_meta in cases:
         srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, bad_data), "meta": (200, bad_meta)}
@@ -325,6 +363,7 @@ def step_bad_content(rep, srv):
         st = dump_update(d, srv.endpoint)
         ok = (st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
               and st["online"]["status_kind"] == "bad_content"
+              and st["update_status_color"] == "warn"      # 独审 c：拒收态警示色
               and "校验未通过" in st["online"]["status"]
               and untouched(d))
         per[name] = {"status": st["online"]["status"], "months": st["months_count"],
@@ -378,11 +417,30 @@ def step_net_failures(rep, srv):
     ok_b = (st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
             and st["online"]["status_kind"] == "timeout"
             and "超时" in st["online"]["status"]
-            and untouched(d))
+            and untouched(d)
+            and st["update_status_color"] == "warn"      # 独审 c：失败态警示色
+            and elapsed < 60.0)                          # 独审 M-4：双超时+预算兜底，不得无限等
     rep["net_timeout"] = {"status": st["online"]["status"], "months": st["months_count"],
-                          "elapsed_s": round(elapsed, 1), "PASS": ok_b}
+                          "elapsed_s": round(elapsed, 1), "status_color": st["update_status_color"],
+                          "PASS": ok_b}
     shutil.rmtree(d, ignore_errors=True)
-    return ok_a and ok_b
+
+    # 慢滴流（独审 M-4）：响应头正常、正文每 5 秒滴 1 字节——单次读不超时（<10s）
+    # 但整体预算（45s）必须在流读取中途掐断，不能无限拖
+    srv.cfg = {"sha": (200, GOOD_SHA), "data": ("DRIP", b"month,cn_rate"), "meta": (404, b"")}
+    d = mkdata()
+    t0 = time.time()
+    st = dump_update(d, srv.endpoint, timeout=120)
+    drip_elapsed = time.time() - t0
+    ok_c = (st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
+            and st["online"]["status_kind"] == "timeout"
+            and 30.0 <= drip_elapsed <= 75.0
+            and untouched(d))
+    rep["net_drip_budget"] = {"status": st["online"]["status"], "months": st["months_count"],
+                              "elapsed_s": round(drip_elapsed, 1),
+                              "note": "预算 45s 生效（流读取中途截止），未无限等待", "PASS": ok_c}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok_a and ok_b and ok_c
 
 
 def step_uptodate(rep, srv):
@@ -393,6 +451,7 @@ def step_uptodate(rep, srv):
     st = dump_update(d, srv.endpoint)
     ok = (st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
           and st["online"]["status_kind"] == "uptodate"
+          and st["update_status_color"] == "normal"          # “已是最新”是正常态（独审 c/e）
           and "已是最新" in st["online"]["status"]
           and os.path.exists(os.path.join(d, "online_data.csv")))
     rep["uptodate"] = {"status": st["online"]["status"], "months": st["months_count"],
@@ -550,34 +609,188 @@ def step_zoom_pan(rep):
     return ok_z and ok_p
 
 
+def step_reset_semantics(rep, srv):
+    """O13（独审 I-1①）：「恢复内置数据」名实相符——清补录 + 删快照 + 回退内置；
+    之后手动更新可重新取回。"""
+    data, meta = snap_ok()
+    srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data), "meta": (200, meta)}
+    d = mkdata()
+    st0 = dump_update(d, srv.endpoint)
+    ok0 = st0["months_count"] == 443 and st0["online"]["last_month"] == "2026-11"
+    # 补录一行再重置：两条用户痕迹与快照都应消失，回到纯内置 442
+    st1 = dump(["--add", "2026-12;3.2;;;", "--reset-user-data"], d, srv.endpoint)
+    files_gone_after_reset = (not os.path.exists(os.path.join(d, "online_data.csv"))
+                              and not os.path.exists(os.path.join(d, "online_meta.json")))
+    ok1 = (st1["months_count"] == 442 and ref_points(st1) == BUILTIN_POINTS
+           and files_gone_after_reset
+           and not os.path.exists(os.path.join(d, "online_meta.json"))
+           and st1["online"]["last_month"] is None
+           and st1["online"]["discarded"] is True
+           and st1["online"]["status"] is None
+           and st1["user_rows"] == 0)
+    # 重启（不联网）：仍是内置 442（快照删除是持久行为）
+    srv.hits.clear()
+    st2 = dump([], d, srv.endpoint)
+    ok2 = st2["months_count"] == 442 and len(srv.hits) == 0
+    # 手动「更新数据」（--update-now 同一路径）可重新取回：快照重新采纳、discarded 复位
+    st3 = dump_update(d, srv.endpoint)
+    ok3 = (st3["months_count"] == 443 and st3["online"]["last_month"] == "2026-11"
+           and st3["online"]["discarded"] is False)
+    ok = ok0 and ok1 and ok2 and ok3
+    rep["reset_semantics"] = {
+        "after_update": st0["months_count"], "after_reset": st1["months_count"],
+        "online_files_deleted": files_gone_after_reset,
+        "discarded_flag": st1["online"]["discarded"], "restart_stays_builtin": st2["months_count"],
+        "manual_refetch_works": st3["months_count"], "PASS": ok,
+    }
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+def step_local_corrupt(rep, srv):
+    """O14（独审 M-5）：已落盘快照损坏 → 启动时不再静默：状态行说明原因并回退内置，
+    且能被下一次联网自愈。"""
+    data, meta = snap_ok()
+    srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data), "meta": (200, meta)}
+    d = mkdata()
+    st0 = dump_update(d, srv.endpoint)
+    # 篡改已落盘的 data.csv 一个字节（sha 不再匹配）→ 下次启动应忽略并说明
+    path = os.path.join(d, "online_data.csv")
+    raw = bytearray(open(path, "rb").read())
+    raw[raw.index(b"1990-01") + 8] = ord("X")
+    open(path, "wb").write(bytes(raw))
+    st1 = dump([], d, srv.endpoint)          # 不联网的纯启动
+    ok1 = (st1["months_count"] == 442 and ref_points(st1) == BUILTIN_POINTS
+           and st1["online"]["local_corrupt"] is not None
+           and "本地快照已损坏" in st1["update_status"]
+           and "已改用内置数据" in st1["update_status"]
+           and st1["update_status_color"] == "warn"
+           and os.path.exists(path))         # 坏文件留在盘上（不擅自改写/删除）
+    # 联网自愈：再次更新成功 → 损坏说明清除、快照重新采纳
+    st2 = dump_update(d, srv.endpoint)
+    ok2 = (st2["months_count"] == 443 and st2["online"]["local_corrupt"] is None
+           and st2["online"]["last_month"] == "2026-11")
+    ok = st0["months_count"] == 443 and ok1 and ok2
+    rep["local_corrupt"] = {
+        "corrupt_reason": st1["online"]["local_corrupt"], "update_status": st1["update_status"],
+        "status_color": st1["update_status_color"], "months_after_corrupt": st1["months_count"],
+        "healed_after_update": st2["months_count"], "PASS": ok,
+    }
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+def step_ui_state(rep, srv):
+    """O15（独审建议 d）：预设生效时「自定义起/止」灰显，仅「自定义」可用。"""
+    d = mkdata()
+    st10 = dump(["--view", "10y"], d)
+    stc = dump(["--view", "custom", "--from", "2020-03", "--to", "2024-07"], d)
+    ok = (st10["custom_range_enabled"] is False
+          and stc["custom_range_enabled"] is True
+          and stc["window_text"] == "2020-03 ~ 2024-07")
+    rep["ui_state"] = {
+        "preset_10y_custom_enabled": st10["custom_range_enabled"],
+        "custom_view_enabled": stc["custom_range_enabled"],
+        "custom_window": stc["window_text"], "PASS": ok,
+    }
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
 def step_real_smoke(rep):
-    """O7 真实联网冒烟：快照仓库当前为空 → 优雅失败并继续显示内置数据。"""
+    """O7 真实联网冒烟（独审 I-2：双态断言，跨“快照发布边界”可复跑）：
+    - 未发布态：优雅失败（分类状态文字）、数据保持内置、无落盘；
+    - 已发布态：成功合并（updated/uptodate）、落盘字节与 meta 的 sha256 一致、
+      meta.rows == 实际月数、重启后仍在。
+    两态共同断言：rc=0、现有数据不被破坏（首月 1990-01、月数 ≥ 内置、四系列点数不减少）。
+    先用 GitHub contents API（只读）探测仓库是否已发布 data.csv 供报告记录。"""
+    published_probe = "unknown"
+    try:
+        req = urllib.request.Request(
+            "https://api.github.com/repos/FARFMS/cn-us-rates-cpi-data/contents/data.csv",
+            headers={"User-Agent": "cnus-online-test", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            published_probe = "published" if r.status == 200 else "no(%d)" % r.status
+    except urllib.error.HTTPError as e:
+        published_probe = "no(%d)" % e.code
+    except Exception as e:                     # noqa: BLE001 - 探测失败不阻断断言
+        published_probe = "probe-error(%s)" % type(e).__name__
+
     d = mkdata()
     t0 = time.time()
     p = run_exe(["--update-now", "--dump-state"], d, None, timeout=120)
     elapsed = time.time() - t0
     st = json.loads(p.stdout.decode("utf-8")) if p.returncode == 0 else None
-    ok = (p.returncode == 0 and st is not None
-          and st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
-          and st["online"]["status_kind"] not in ("updated", "uptodate")
-          and st["online"]["status"] and "已保留现有数据" in st["online"]["status"]
-          and untouched(d))
-    rep["real_smoke_empty_repo"] = {
-        "rc": p.returncode, "elapsed_s": round(elapsed, 1),
-        "status_kind": st["online"]["status_kind"] if st else None,
-        "status": st["online"]["status"] if st else p.stderr.decode("utf-8", "replace")[-300:],
-        "months": st["months_count"] if st else None,
-        "online_files_written": not untouched(d), "PASS": ok,
-        "note": "快照仓库当前为空 → 应优雅失败；控制器首次发布快照后需再跑一次真实成功路径",
-    }
-    # 失败态截图（真实联网）
+    if st is None:
+        # exe 本身失败（网络以外的问题）：如实报告，不破坏断言语义
+        rep["real_smoke"] = {
+            "state": "run-failed", "repo_probe": published_probe, "rc": p.returncode,
+            "stderr_tail": p.stderr.decode("utf-8", "replace")[-300:], "PASS": False,
+        }
+        shutil.rmtree(d, ignore_errors=True)
+        return False
+    common_ok = (p.returncode == 0 and st is not None
+                 and st["months_count"] >= 442 and st["table"]["months"][0] == "1990-01"
+                 and all(st["series"][k]["points"] >= v for k, v in BUILTIN_POINTS.items()))
+    kind = st["online"]["status_kind"] if st else None
+    if kind in ("updated", "uptodate"):
+        # —— 已发布态：成功合并，且落盘自洽、重启仍在 ——
+        data_path = os.path.join(d, "online_data.csv")
+        meta_path = os.path.join(d, "online_meta.json")
+        disk = open(data_path, "rb").read() if os.path.exists(data_path) else b""
+        meta = json.loads(open(meta_path, "rb").read().decode("utf-8")) if os.path.exists(meta_path) else {}
+        sha_ok = (len(disk) > 0 and bool(meta)
+                  and hashlib.sha256(disk).hexdigest() == meta.get("data_sha256"))
+        rows_ok = meta.get("rows") == st["months_count"] and meta.get("last_month") == st["online"]["last_month"]
+        st2 = dump([], d, None, timeout=120)   # 重启（不联网）：仍用已落盘快照
+        restart_ok = (st2["months_count"] == st["months_count"]
+                      and st2["online"]["last_month"] == st["online"]["last_month"])
+        ok = (common_ok and sha_ok and rows_ok and restart_ok
+              and st["online"]["last_month"] is not None)
+        rep["real_smoke"] = {
+            "state": "published", "repo_probe": published_probe,
+            "rc": p.returncode, "elapsed_s": round(elapsed, 1),
+            "status_kind": kind, "status": st["online"]["status"],
+            "months": st["months_count"], "last_month": st["online"]["last_month"],
+            "disk_sha256_matches_meta": sha_ok, "meta_rows_match": rows_ok,
+            "restart_persisted": restart_ok, "PASS": ok,
+        }
+    else:
+        # —— 未发布态：优雅失败，现有数据原封不动 ——
+        ok = (common_ok
+              and kind not in ("updated", "uptodate")
+              and st["online"]["status"] and "已保留现有数据" in st["online"]["status"]
+              and st["update_status_color"] == "warn"
+              and st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
+              and untouched(d))
+        rep["real_smoke"] = {
+            "state": "empty-repo", "repo_probe": published_probe,
+            "rc": p.returncode, "elapsed_s": round(elapsed, 1),
+            "status_kind": kind, "status": st["online"]["status"] if st else p.stderr.decode("utf-8", "replace")[-300:],
+            "months": st["months_count"] if st else None,
+            "online_files_written": not untouched(d), "PASS": ok,
+            "note": "快照仓库当前为空 → 优雅失败；发布后本步自动转为成功态断言（I-2 双态）",
+        }
+    # 失败态截图（真实联网）+ 警示色像素断言（独审 c：失败态状态行用 #B45309）
     shot = os.path.join(SHOTS, "07_更新失败_真实空仓库.png")
     os.makedirs(SHOTS, exist_ok=True)
     d2 = mkdata()
     p2 = run_exe(["--update-now", "--screenshot", shot], d2, None, timeout=120)
-    rep["real_smoke_empty_repo"]["screenshot"] = {
+    warn_px = None
+    try:
+        from exe_selftest import read_png, count_color
+        if os.path.exists(shot) and st is not None:
+            sr = st["ui_bounds"]["update_status"]
+            warn_px = count_color(read_png(shot), (181, 83, 9),
+                                   (sr[0], sr[1], sr[0] + sr[2], sr[1] + sr[3]))
+    except Exception:
+        warn_px = None
+    rep["real_smoke"]["screenshot"] = {
         "path": shot, "rc": p2.returncode, "exists": os.path.exists(shot),
+        "status_row_warn_px": warn_px,
     }
+    if warn_px is not None and kind not in ("updated", "uptodate"):
+        ok = ok and warn_px >= 20          # 失败态状态行确实带警示色
     shutil.rmtree(d, ignore_errors=True)
     shutil.rmtree(d2, ignore_errors=True)
     return ok
@@ -641,23 +854,43 @@ def step_hook_restriction(rep, srv):
     ok = ok and p2.returncode == 2
     p3 = run_exe(["--test-endpoint", "https://127.0.0.1:8080", "--dump-state"], d)
     ok = ok and p3.returncode == 2
+    p4 = run_exe(["--test-endpoint", "http://127.0.0.1:8123/prefix", "--dump-state"], d)   # 独审 M-7：路径后缀
+    ok = ok and p4.returncode == 2
     rep["hook_restriction"] = {
         "external_host_rc": p.returncode, "private_ip_rc": p2.returncode, "https_rc": p3.returncode,
-        "PASS": ok,
+        "path_suffix_rc": p4.returncode, "PASS": ok,
     }
     shutil.rmtree(d, ignore_errors=True)
     return ok
 
 
 def step_screenshots(rep, srv):
-    """D 节截图：成功态/已是最新态（本地模拟服务，注明模拟）。"""
+    """D 节截图：成功态/已是最新态（本地模拟服务，注明模拟）+ 像素断言：
+    强调按钮（独审 b）为系列蓝深底；失败态状态行为警示色（独审 c）。"""
     os.makedirs(SHOTS, exist_ok=True)
+    from exe_selftest import read_png, count_color
     data, meta = snap_ok()
     srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data), "meta": (200, meta)}
     d = mkdata()
+    st_ref = dump(["--view", "1y"], d, srv.endpoint)
+    btn = st_ref["ui_bounds"]["btn_update"]
+    btn_rect = (btn[0], btn[1], btn[0] + btn[2], btn[1] + btn[3])
+    status = st_ref["ui_bounds"]["update_status"]
+    status_rect = (status[0], status[1], status[0] + status[2], status[1] + status[3])
     shot = os.path.join(SHOTS, "06_更新成功_本地模拟.png")
     p = run_exe(["--update-now", "--screenshot", shot, "--view", "1y"], d, srv.endpoint)
     ok = p.returncode == 0 and os.path.exists(shot)
+    per = {}
+    if ok:
+        png = read_png(shot)
+        # (b) 强调按钮：USFF #1D4ED8 深底应铺满按钮区
+        blue_px = count_color(png, (29, 78, 216), btn_rect)
+        per["06_button_blue_px"] = blue_px
+        ok = ok and blue_px >= (btn[2] * btn[3]) * 0.5
+        # (c) 成功态状态行：警示色像素应≈0（灰）
+        warn_px = count_color(png, (181, 83, 9), status_rect)
+        per["06_status_warn_px"] = warn_px
+        ok = ok and warn_px <= 20
 
     data2, meta2 = snap_builtin_asis()
     srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data2), "meta": (200, meta2)}
@@ -668,6 +901,7 @@ def step_screenshots(rep, srv):
     rep["screenshots"] = {
         "06_success_simulated": {"path": shot, "exists": os.path.exists(shot), "note": "本地模拟服务生成"},
         "08_uptodate_simulated": {"path": shot2, "exists": os.path.exists(shot2), "note": "本地模拟服务生成"},
+        "pixel_asserts": per,
         "PASS": ok,
     }
     shutil.rmtree(d, ignore_errors=True)
@@ -692,8 +926,11 @@ def main() -> int:
         results.append(("user_bad_csv", step_user_bad_csv(rep["steps"])))
         results.append(("dpi_geometry", step_dpi_geometry(rep["steps"])))
         results.append(("zoom_pan", step_zoom_pan(rep["steps"])))
+        results.append(("ui_state", step_ui_state(rep["steps"], srv)))
+        results.append(("reset_semantics", step_reset_semantics(rep["steps"], srv)))
+        results.append(("local_corrupt", step_local_corrupt(rep["steps"], srv)))
         results.append(("screenshots", step_screenshots(rep["steps"], srv)))
-        results.append(("real_smoke_empty_repo", step_real_smoke(rep["steps"])))
+        results.append(("real_smoke", step_real_smoke(rep["steps"])))
     finally:
         srv.stop()
 

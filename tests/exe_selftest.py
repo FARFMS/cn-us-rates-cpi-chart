@@ -52,7 +52,6 @@ SERIES_KEYS = ["cn_rate", "cn_cpi", "us_ff", "us_cpi"]
 ALLOWED_ASSEMBLIES = {
     "mscorlib", "System", "System.Core", "System.Drawing", "System.Windows.Forms",
 }
-EXPECTED_WB_SHA = "ec424c28e25034cc8a0069e2493256e359b688f1c76a0c3f0685278a7841e0fd"  # 仓库当前入库的工作簿；重建或另存工作簿后同步
 
 
 # ---------------------------------------------------------------- 基础工具
@@ -587,8 +586,7 @@ def step_run_all(rep):
         "workbook_sha_before": sha_before,
         "workbook_sha_after": sha_after,
         "sha_unchanged": sha_before == sha_after,
-        "sha_matches_stated_expected": sha_before == EXPECTED_WB_SHA,
-        "sha_note": "任务书给定期望值 %s；以“前后不变”为准" % EXPECTED_WB_SHA,
+        "sha_note": "只断言运行前后不变（不写死入库哈希——工作簿重建/另存后自动跟随，独审 M-9）",
         "PASS": ok,
     }
     return ok
