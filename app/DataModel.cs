@@ -1,7 +1,8 @@
-// 作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
-// DataModel.cs — 数据层：月份行、数据提供者接口（内置 / 用户补录 / 联网占位）、
-// 合并与查询。合并规则（非空字段覆盖）：内置 → 联网(第2段) → 用户补录。
-// 第 2 段（联网更新）的接入点：OnlineDataProvider.FetchLatest()。
+// 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
+// DataModel.cs — 数据层：月份行、数据提供者接口（内置 / 用户补录 / 联网）、
+// 合并与查询。合并规则（非空字段覆盖）：内置 → 联网快照 → 用户补录。
+// 联网实现在 app/OnlineUpdate.cs：OnlineDataProvider（取数、校验、落盘） +
+// DataStore.UpdateOnline()（快照到达后重新合并，见本文件）。
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -108,7 +109,9 @@ namespace CnUs
         }
     }
 
-    /// <summary>用户补录：&lt;数据目录&gt;\user_data.csv（默认 %LOCALAPPDATA%\中美利率与CPI四曲线）。</summary>
+    /// <summary>用户补录：&lt;数据目录&gt;\user_data.csv（默认 %LOCALAPPDATA%\中美利率与CPI四曲线）。
+    /// 逐行容错：坏月份/坏数值的行跳过（不丢其余好行、不改写用户文件），问题记录在
+    /// BadLines / ReadError 供界面说明（S4/独审修订：坏行不能让程序打不开）。</summary>
     internal sealed class UserDataProvider : IDataProvider
     {
         public const string FileName = "user_data.csv";
@@ -117,27 +120,81 @@ namespace CnUs
         public string Name { get { return "user"; } }
         public string FilePath { get { return Path.Combine(_dir, FileName); } }
 
+        /// <summary>最近一次 GetRows 的逐行问题（“第 N 行：…”）；只读不改写用户文件。</summary>
+        public List<string> BadLines = new List<string>();
+        /// <summary>文件级读取失败原因（null = 正常读入）；行级容错不影响。</summary>
+        public string ReadError;
+        /// <summary>文件是否存在（不存在属正常，不算问题）。</summary>
+        public bool FileExists;
+
         public List<MonthRow> GetRows()
         {
             List<MonthRow> rows = new List<MonthRow>();
-            if (!File.Exists(FilePath)) return rows;
-            using (StreamReader rd = new StreamReader(FilePath, Encoding.UTF8))
+            BadLines = new List<string>();
+            ReadError = null;
+            FileExists = File.Exists(FilePath);
+            if (!FileExists) return rows;
+            int lineNo = 0;
+            try
             {
-                string line = rd.ReadLine(); // header
-                while ((line = rd.ReadLine()) != null)
+                using (StreamReader rd = new StreamReader(FilePath, Encoding.UTF8))
                 {
-                    if (line.Trim().Length == 0) continue;
-                    string[] p = line.Split(',');
-                    MonthRow r = new MonthRow();
-                    r.MonthKey = MonthUtil.KeyOf(p[0]);
-                    r.CNRate = CsvNum.Parse(p.Length > 1 ? p[1] : null);
-                    r.CNCPI = CsvNum.Parse(p.Length > 2 ? p[2] : null);
-                    r.USFF = CsvNum.Parse(p.Length > 3 ? p[3] : null);
-                    r.USCPI = CsvNum.Parse(p.Length > 4 ? p[4] : null);
-                    rows.Add(r);
+                    string line = rd.ReadLine(); // header
+                    while ((line = rd.ReadLine()) != null)
+                    {
+                        lineNo++;
+                        if (line.Trim().Length == 0) continue;
+                        try
+                        {
+                            string[] p = line.Split(',');
+                            if (p.Length < 2)
+                                throw new FormatException("列数不足（应为 month + 4 数值列）");
+                            MonthRow r = new MonthRow();
+                            int key;
+                            try { key = MonthUtil.KeyOf(p[0]); }
+                            catch (Exception) { throw new FormatException("月份格式不对: " + p[0]); }
+                            r.MonthKey = key;                              // 坏月份 → 跳过该行
+                            r.CNRate = ParseCell(p, 1, lineNo);
+                            r.CNCPI = ParseCell(p, 2, lineNo);
+                            r.USFF = ParseCell(p, 3, lineNo);
+                            r.USCPI = ParseCell(p, 4, lineNo);
+                            rows.Add(r);
+                        }
+                        catch (Exception ex)
+                        {
+                            BadLines.Add(string.Format(CultureInfo.InvariantCulture,
+                                "第 {0} 行：{1}", lineNo + 1, ex.Message));
+                        }
+                    }
                 }
             }
+            catch (Exception ex)   // 文件级失败（被占用/编码/磁盘）：保留已读行，记录原因
+            {
+                ReadError = ex.Message;
+            }
             return rows;
+        }
+
+        private static double? ParseCell(string[] p, int i, int lineNo)
+        {
+            if (p.Length <= i) return null;
+            string t = p[i].Trim();
+            if (t.Length == 0) return null;
+            double d;
+            if (!double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out d))
+                throw new FormatException("数值不可解析: " + p[i]);   // 坏数值 → 跳过该行
+            return d;
+        }
+
+        /// <summary>“读不了或所有行都坏”类严重问题（交互模式弹窗说明；null = 无）。</summary>
+        public string SevereProblem
+        {
+            get
+            {
+                if (ReadError != null)
+                    return "用户数据文件读取失败，已忽略其中的数据：\n" + FilePath + "\n原因：" + ReadError;
+                return null;
+            }
         }
 
         public void SaveUserRows(List<MonthRow> rows)
@@ -159,28 +216,14 @@ namespace CnUs
     }
 
     /// <summary>
-    /// 联网更新（第 2 段实现；本段为占位，「更新数据」按钮禁用）。
-    ///
-    /// 第 2 段接入点（接口已留好）：
-    ///   1) 实现 FetchLatest()：向各发布机构取增量月份数据（人民银行/中国货币网 LPR、
-    ///      国家统计局/IMF·IFS 中国CPI、FRED FEDFUNDS、BLS CPIAUCSL→同比），
-    ///      落盘到 <数据目录>\online_data.csv 并在 GetRows() 返回；
-    ///   2) MainForm._btnUpdate 接 FetchLatest()：启用按钮、启动时后台调用、
-    ///      失败时按 S4 报「哪家来源、什么原因」。
-    /// 合并顺序（DataStore.Remerge）：内置 → online → 用户补录（非空字段覆盖）。
+    /// 联网更新（第 2 段）：实现在 app/OnlineUpdate.cs 的 OnlineDataProvider。
+    ///   - FetchLatest()：查提交号（api.github.com）→ 按提交号从 cdn.jsdelivr.net 取
+    ///     data.csv + meta.json → 逐项校验（表头/列数/月份递增/数值/sha256/last_month
+    ///     不早于当前）→ 校验通过才落盘 <数据目录>\online_data.csv + online_meta.json；
+    ///   - GetRows()：返回已采纳的快照行（坏文件在启动时忽略）；
+    ///   - 快照到达后由 DataStore.UpdateOnline() 重新合并（顺序不变：内置 → 联网 →
+    ///     用户补录；重叠月份以快照为准，用户补录仍在最上层）。
     /// </summary>
-    internal sealed class OnlineDataProvider : IDataProvider
-    {
-        public string Name { get { return "online"; } }
-        public List<MonthRow> GetRows() { return new List<MonthRow>(); }
-
-        public bool FetchLatest(out string statusMessage)
-        {
-            // 第 2 段：在这里联网取数。返回 false 且给出说明即「不破坏已有数据」。
-            statusMessage = "联网更新将在第 2 段提供";
-            return false;
-        }
-    }
 
     /// <summary>合并后的数据集：行、按系列的值数组、末点/点数/索引查询、补录行维护。</summary>
     internal sealed class DataStore
@@ -189,7 +232,7 @@ namespace CnUs
         public static readonly bool[] SeriesIsRate = new bool[] { true, false, true, false };
 
         private readonly List<MonthRow> _builtin;
-        private readonly List<MonthRow> _online;
+        private List<MonthRow> _online;          // 联网快照到达后可被 UpdateOnline() 替换
         private readonly List<MonthRow> _user;
         private readonly UserDataProvider _userProvider;
 
@@ -221,6 +264,14 @@ namespace CnUs
                 for (int i = 0; i < rows.Count; i++) arr[i] = rows[i].Get(si);
                 Values[si] = arr;
             }
+        }
+
+        /// <summary>联网快照到达（FetchLatest 成功）后替换联网行并重新合并。
+        /// 由 UI 线程在后台取数完成后调用；合并顺序不变，重叠月份以快照为准。</summary>
+        public void UpdateOnline(List<MonthRow> onlineRows)
+        {
+            _online = onlineRows ?? new List<MonthRow>();
+            Remerge();
         }
 
         private static void Overlay(Dictionary<int, MonthRow> m, List<MonthRow> list)

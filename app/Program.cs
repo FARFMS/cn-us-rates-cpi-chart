@@ -1,7 +1,8 @@
-// 作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
-// Program.cs — 入口：命令行解析、数据装配（内置 → 联网占位 → 用户补录）、
-// 无头模式（--dump-state / --screenshot，供自测）、交互模式。
-// 第 2 段（联网更新）接入点：OnlineDataProvider（app/DataModel.cs）。
+// 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
+// Program.cs — 入口：命令行解析、数据装配（内置 → 联网快照 → 用户补录）、
+// 无头模式（--dump-state / --screenshot，供自测）、交互模式（启动后台自动检查更新）。
+// 联网更新：app/OnlineUpdate.cs（OnlineDataProvider）；测试钩子 --test-endpoint
+// （只接受 http://127.0.0.1，离线自测用；不传时行为完全等于正式地址）。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -31,6 +32,11 @@ namespace CnUs
         public string Add;          // "YYYY-MM;v;v;v;v"（空段=留空）
         public string DeleteMonth;
         public bool ResetUserData;
+        public string TestEndpoint; // --test-endpoint：只接受 http://127.0.0.1:端口（离线测试钩子）
+        public bool UpdateNow;      // --update-now：立即联网检查一次（与「更新数据」按钮同一代码路径）
+        public int Dpi;             // --dpi：测试用强制布局 DPI（0=跟随系统；96/144 等）
+        public double ZoomFactor;   // --zoom：启动后以视图中心缩放（>1 放大；与滚轮同一路径）
+        public int PanPixels;       // --pan：启动后按像素平移视图（>0=看更早月份；与拖动同一路径）
 
         private static readonly string[] ViewTokens = new string[] { "all", "10y", "5y", "3y", "1y", "2000", "custom" };
 
@@ -46,7 +52,12 @@ namespace CnUs
                 "  --dump-state                      向 stdout 输出 JSON 状态，退出码 0\n" +
                 "  --add <YYYY-MM;v;v;v;v>           补录一行（与「添加数据」按钮同一代码路径；空段=留空）\n" +
                 "  --delete-month <YYYY-MM>          删除该月的补录行\n" +
-                "  --reset-user-data                 清空全部补录行，恢复内置数据";
+                "  --reset-user-data                 清空全部补录行，恢复内置数据\n" +
+                "  --update-now                      启动时立即联网检查更新一次（与「更新数据」按钮同一代码路径）\n" +
+                "  --test-endpoint <http://127.0.0.1:端口>  离线测试钩子：用本地服务代替 api.github.com / cdn.jsdelivr.net（仅 127.0.0.1，不传则用正式地址）\n" +
+                "  --dpi <96|120|144|...>            测试钩子：强制布局按该 DPI 缩放（0/不传=跟随系统）\n" +
+                "  --zoom <倍数>                     启动后以视图中心缩放（>1 放大；与滚轮缩放同一代码路径）\n" +
+                "  --pan <像素>                      启动后按像素平移视图（>0 = 看更早月份；与拖动同一代码路径）";
         }
 
         public static Options Parse(string[] args)
@@ -56,7 +67,8 @@ namespace CnUs
             {
                 string a = args[i];
                 bool needsVal = a == "--screenshot" || a == "--view" || a == "--from" || a == "--to"
-                    || a == "--hover" || a == "--hidden" || a == "--data-dir" || a == "--add" || a == "--delete-month";
+                    || a == "--hover" || a == "--hidden" || a == "--data-dir" || a == "--add" || a == "--delete-month"
+                    || a == "--test-endpoint" || a == "--dpi" || a == "--zoom" || a == "--pan";
                 string val = null;
                 if (needsVal)
                 {
@@ -89,6 +101,31 @@ namespace CnUs
                 else if (a == "--add") o.Add = val;
                 else if (a == "--delete-month") o.DeleteMonth = val;
                 else if (a == "--reset-user-data") o.ResetUserData = true;
+                else if (a == "--update-now") o.UpdateNow = true;
+                else if (a == "--test-endpoint") o.TestEndpoint = CheckTestEndpoint(val);
+                else if (a == "--dpi")
+                {
+                    int v;
+                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out v)
+                        || v < 96 || v > 240)
+                        throw new UsageException("--dpi 取值应为 96–240 的整数，实际 " + val);
+                    o.Dpi = v;
+                }
+                else if (a == "--zoom")
+                {
+                    double v;
+                    if (!double.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out v)
+                        || v <= 0.0 || v > 100.0)
+                        throw new UsageException("--zoom 取值应为 (0,100] 的倍数，实际 " + val);
+                    o.ZoomFactor = v;
+                }
+                else if (a == "--pan")
+                {
+                    int v;
+                    if (!int.TryParse(val, NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
+                        throw new UsageException("--pan 取值应为整数像素，实际 " + val);
+                    o.PanPixels = v;
+                }
                 else throw new UsageException("未知参数: " + a);
             }
             // 月份格式校验（坏值 → 退出码 2）
@@ -98,6 +135,25 @@ namespace CnUs
             Try(() => { if (o.DeleteMonth != null) MonthUtil.KeyOf(o.DeleteMonth); }, "--delete-month");
             Try(() => { if (o.Add != null) ParseAdd(o.Add); }, "--add");
             return o;
+        }
+
+        /// <summary>测试钩子只接受 http://127.0.0.1:端口 —— 防止被用来指向任意主机；
+        /// 不传 --test-endpoint 时行为完全等于正式地址（两个固定 HTTPS 主机）。</summary>
+        private static string CheckTestEndpoint(string val)
+        {
+            if (val == null || val.Trim().Length == 0)
+                throw new UsageException("--test-endpoint 需要一个值");
+            string t = val.Trim().TrimEnd('/');
+            Uri u;
+            try { u = new Uri(t); }
+            catch (UriFormatException) { throw new UsageException("--test-endpoint 不是合法地址: " + val); }
+            if (u.Scheme != Uri.UriSchemeHttp)
+                throw new UsageException("--test-endpoint 只接受 http://127.0.0.1:端口 形式（离线测试钩子），实际 " + val);
+            if (u.Host != "127.0.0.1")
+                throw new UsageException("--test-endpoint 只接受 127.0.0.1 主机（离线测试钩子），实际 " + u.Host);
+            if (u.UserInfo.Length > 0 || u.Query.Length > 0 || u.Fragment.Length > 0)
+                throw new UsageException("--test-endpoint 只接受纯主机[:端口] 形式，实际 " + val);
+            return t;
         }
 
         private static void Try(Action act, string arg)
@@ -168,9 +224,17 @@ namespace CnUs
                     Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "中美利率与CPI四曲线");
 
-            // 数据装配：内置（嵌入资源）→ 联网（第 2 段占位）→ 用户补录（本机文件）
+            // 数据装配：内置（嵌入资源）→ 联网快照（已落盘的 online_data.csv，坏文件忽略）
+            // → 用户补录（本机文件）。--update-now 先联网取一次（与按钮同一代码路径），
+            // 成功后落盘，下面的 DataStore 构造即读到新快照。
+            OnlineDataProvider online = new OnlineDataProvider(dataDir, o.TestEndpoint);
+            if (o.UpdateNow)
+            {
+                string updateStatus;
+                online.FetchLatest(out updateStatus);   // 失败不抛：保持现状，状态文字留给 dump/状态行
+            }
             UserDataProvider user = new UserDataProvider(dataDir);
-            DataStore store = new DataStore(new BuiltInDataProvider(), user, new OnlineDataProvider());
+            DataStore store = new DataStore(new BuiltInDataProvider(), user, online);
 
             // CLI 补录/删除/重置：走与界面按钮相同的 DataStore 路径并立即持久化
             if (o.Add != null)
@@ -183,7 +247,7 @@ namespace CnUs
             if (o.DeleteMonth != null) store.DeleteUserRow(MonthUtil.KeyOf(o.DeleteMonth));
             if (o.ResetUserData) store.ClearUserRows();
 
-            MainForm form = new MainForm(store, user, dataDir);
+            MainForm form = new MainForm(store, user, online, dataDir, o.Dpi);
             form.ApplyOptions(o);
 
             if (o.DumpState)
@@ -232,6 +296,8 @@ namespace CnUs
                 return 0;
             }
 
+            // 交互模式：启动后台自动检查更新（B2，不阻塞界面出现；无头模式不联网）
+            form.AutoCheckOnStartup = true;
             Application.Run(form);
             return 0;
         }

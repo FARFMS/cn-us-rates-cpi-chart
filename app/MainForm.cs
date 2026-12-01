@@ -1,11 +1,13 @@
-// 作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
+// 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 // MainForm.cs — 主窗口：标题、四张读数卡、区间预设与自定义起止、四条曲线显隐、
-// 图表、脚注（沿用工作簿文案）、「添加数据」「更新数据（禁用占位）」「恢复内置数据」。
+// 图表、脚注（沿用工作簿文案）、「添加数据」「更新数据（联网，app/OnlineUpdate.cs）」
+// 「恢复内置数据」、联网更新状态行（非模态，按 S4 区分失败原因）。
 // 区间口径与工作簿一致：近N年=最新月-（12N-1）个月、2000年以来、全部。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Windows.Forms;
 
@@ -15,12 +17,17 @@ namespace CnUs
     {
         private readonly DataStore _store;
         private readonly UserDataProvider _userProvider;
+        private readonly OnlineDataProvider _online;
         private readonly string _dataDir;
         private readonly float _sc;      // 96dpi 基准的布局缩放
         private readonly float _dpi;
+        private readonly int _forcedDpi; // --dpi：测试用强制布局 DPI（0=跟随系统）
+        private readonly float _realDpi; // 本机实际 DPI（--dpi 时换算 AutoSize 控件尺寸用）
+        private Bitmap _measureBmp;      // 强制 DPI 时的测量画布（按该分辨率测量文字）
+        private Graphics _measureG;
 
         private Label _lblTitle, _lblSubtitle, _lblPreset, _lblFrom, _lblTo, _lblWindow;
-        private Label _lblFoot1, _lblFoot2, _lblCheck;
+        private Label _lblFoot1, _lblFoot2, _lblCheck, _lblUpdate;
         private ComboBox _cboPreset;
         private DateTimePicker _dtpFrom, _dtpTo;
         private CheckBox[] _chk = new CheckBox[4];
@@ -30,19 +37,29 @@ namespace CnUs
         private ToolTip _tip;
         private string _windowText = "";
         private int _intendedHover = -1;   // --hover 指定的悬停（无头渲染用）
+        private bool _updating;            // 联网更新进行中（防重入）
 
-        // 与工作簿「总览」B42/B43 逐字相同
-        private const string Foot1 = "悬停曲线可查看数值提示 · 空白月份为官方未发布或数据文件未收录，曲线断开属真实状态 · 加新数据见「说明」表";
+        /// <summary>启动时是否后台自动检查更新（B2）。无头模式（--dump-state /
+        /// --screenshot）不置 true——离线自测不联网、截图不受网络抖动影响。</summary>
+        public bool AutoCheckOnStartup;
+
+        // 与工作簿「总览」B42/B43 逐字相同（末句改为与 exe 操作一致的指引）
+        private const string Foot1 = "悬停曲线可查看数值提示 · 空白月份为官方未发布或数据文件未收录，曲线断开属真实状态 · 加新数据点「添加数据」";
         private const string Foot2 = "数据来源：人民银行/中国货币网(LPR) · 国家统计局/IMF·IFS(中国CPI) · 美联储 H.15/FRED (FEDFUNDS) · BLS (CPIAUCSL)";
 
         public int CurrentDpi { get { return (int)Math.Round(_dpi); } }
 
-        public MainForm(DataStore store, UserDataProvider userProvider, string dataDir)
+        public MainForm(DataStore store, UserDataProvider userProvider, OnlineDataProvider online,
+                        string dataDir, int forcedDpi)
         {
             _store = store;
             _userProvider = userProvider;
+            _online = online;
             _dataDir = dataDir;
-            using (Graphics g = CreateGraphics()) _dpi = g.DpiX;
+            _forcedDpi = forcedDpi;
+            using (Graphics g = CreateGraphics()) _realDpi = g.DpiX;
+            if (forcedDpi > 0) _dpi = forcedDpi;          // --dpi：布局与文字测量按该 DPI
+            else _dpi = _realDpi;
             _sc = _dpi / 96f;
 
             Text = "中美利率与CPI四曲线";
@@ -54,9 +71,80 @@ namespace CnUs
             CreateControls();
             ClientSize = new Size((int)(1180 * _sc), (int)(780 * _sc));
             LayoutAll();
+            // 「当前窗口」标签始终显示实际可见的月份（缩放/平移后跟随）
+            _chart.ViewChanged += delegate { UpdateWindowLabel(); };
             _cboPreset.SelectedItem = "全部";
             RefreshAll();
+            string note = UserNote();
+            if (note != null) _lblUpdate.Text = note;
+            if (_online.LastStatus != null) _lblUpdate.Text = CombineStatus(note, _online.LastStatus);
+            // B2：启动时后台自动检查更新（AutoCheckOnStartup 由 Program 在交互模式置
+            // true；Shown 时窗口已出现，取数不阻塞界面）。用户数据文件读不了/全坏
+            // 时先弹窗说明路径与原因（独审修订），再进入自动更新。
+            Shown += delegate
+            {
+                ShowUserDataProblemIfNeeded();
+                if (AutoCheckOnStartup) OnUpdateData();
+            };
             Resize += delegate { LayoutAll(); };
+        }
+
+        /// <summary>测量用的 Graphics：--dpi 强制时按该分辨率创建（MeasureString 与
+        /// 布局同一比例），否则用窗口设备上下文。调用方不得释放返回值。</summary>
+        private Graphics MeasureGraphics()
+        {
+            if (_forcedDpi <= 0) return CreateGraphics();
+            if (_measureG == null)
+            {
+                _measureBmp = new Bitmap(4, 4);
+                _measureBmp.SetResolution(_forcedDpi, _forcedDpi);
+                _measureG = Graphics.FromImage(_measureBmp);
+            }
+            return _measureG;
+        }
+
+        /// <summary>用户数据逐行问题的状态行文字（null = 无）。</summary>
+        private string UserNote()
+        {
+            if (_userProvider.ReadError != null) return null;   // 弹窗说明过了
+            if (_userProvider.BadLines == null || _userProvider.BadLines.Count == 0) return null;
+            List<string> nums = new List<string>();
+            foreach (string b in _userProvider.BadLines)
+            {
+                int p = b.IndexOf("行：");
+                if (p > 1) nums.Add(b.Substring(1, p - 1).Trim());
+            }
+            if (nums.Count == 0) return null;
+            return "用户数据第 " + string.Join("、", nums.ToArray()) + " 行格式不对，已忽略（其余行不受影响）";
+        }
+
+        private static string CombineStatus(string a, string b)
+        {
+            if (a == null || a.Length == 0) return b;
+            if (b == null || b.Length == 0) return a;
+            return a + " ｜ " + b;
+        }
+
+        /// <summary>用户数据文件读不了或所有行都坏：交互模式弹窗给出路径与原因。</summary>
+        private void ShowUserDataProblemIfNeeded()
+        {
+            string severe = _userProvider.SevereProblem;
+            if (severe == null
+                && _userProvider.FileExists
+                && _store.UserRowCount == 0
+                && _userProvider.BadLines != null && _userProvider.BadLines.Count > 0)
+            {
+                int n = _userProvider.BadLines.Count;
+                int shown = Math.Min(3, n);
+                string[] head = new string[shown];
+                for (int i = 0; i < shown; i++) head[i] = _userProvider.BadLines[i];
+                severe = "用户数据文件的所有行都有问题，已全部忽略（可删掉该文件重新补录）：\n"
+                    + _userProvider.FilePath + "\n"
+                    + string.Join("\n", head)
+                    + (n > shown ? "\n（共 " + n + " 行）" : "");
+            }
+            if (severe != null)
+                MessageBox.Show(this, severe, "用户数据", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
 
         private void CreateControls()
@@ -153,6 +241,10 @@ namespace CnUs
                 _chk[si].CheckedChanged += delegate
                 {
                     _chart.VisibleSeries[captured] = _chk[captured].Checked;
+                    // 取消勾选后图例（复选框）的色字置灰，表达“当前已隐藏”；重新勾选恢复系列色
+                    _chk[captured].ForeColor = _chk[captured].Checked
+                        ? Theme.SeriesColors[captured]
+                        : Theme.InkCaption;
                     _chart.Invalidate();
                 };
             }
@@ -165,14 +257,7 @@ namespace CnUs
             _btnUpdate = new Button();
             _btnUpdate.Text = "更新数据";
             _btnUpdate.Font = Theme.Font(9f);
-            _btnUpdate.Enabled = false;   // 第 2 段（联网）接入点：OnlineDataProvider.FetchLatest()
-            _btnUpdate.Click += delegate
-            {
-                string msg;
-                OnlineDataProvider p = new OnlineDataProvider();
-                p.FetchLatest(out msg);
-                MessageBox.Show(this, msg, "更新数据", MessageBoxButtons.OK, MessageBoxIcon.Information);
-            };
+            _btnUpdate.Click += delegate { OnUpdateData(); };
 
             _btnReset = new Button();
             _btnReset.Text = "恢复内置数据";
@@ -180,7 +265,16 @@ namespace CnUs
             _btnReset.Click += delegate { OnResetData(); };
 
             _tip = new ToolTip();
-            _tip.SetToolTip(_btnUpdate, "联网更新将在第 2 段接入（app/DataModel.cs: OnlineDataProvider）");
+            _tip.SetToolTip(_btnUpdate, "联网取最新公共数据快照（jsDelivr CDN，详见状态行）");
+
+            // 联网更新状态行（非模态：结果/失败原因都在这里说，不弹阻塞对话框）
+            _lblUpdate = new Label();
+            _lblUpdate.Text = "";
+            _lblUpdate.Font = Theme.Font(9f);
+            _lblUpdate.ForeColor = Theme.InkCaption;
+            _lblUpdate.AutoSize = false;
+            _lblUpdate.BackColor = Color.Transparent;
+            _lblUpdate.TextAlign = ContentAlignment.MiddleLeft;
 
             _chart = new ChartControl(_store);
 
@@ -211,6 +305,7 @@ namespace CnUs
             Controls.Add(_btnAdd);
             Controls.Add(_btnUpdate);
             Controls.Add(_btnReset);
+            Controls.Add(_lblUpdate);
             Controls.Add(_chart);
             Controls.Add(_lblFoot1);
             Controls.Add(_lblFoot2);
@@ -271,6 +366,10 @@ namespace CnUs
             _btnReset.SetBounds((int)(bx + bwAdd + bwUpd + 16f * s), (int)(y - 2f * s), (int)bwRst, (int)(28f * s));
             y += 30f * s;
 
+            // 联网更新状态行（位于按钮行与图表之间，独占一整行：非模态状态文字）
+            _lblUpdate.SetBounds((int)pad, (int)(y + 1f * s), (int)(W - 2 * pad), (int)(16f * s));
+            y += 21f * s;
+
             float footH = 42f * s;
             int chartH = (int)(H - y - footH - 6f * s);
             if (chartH < (int)(60f * s)) chartH = (int)(60f * s);
@@ -306,14 +405,20 @@ namespace CnUs
             RefreshWindow();
         }
 
-        /// <summary>窗口口径同工作簿：预设=最新月往回 11/35/59/119 个月或 2000-01；自定义=起止年月。</summary>
+        /// <summary>窗口口径同工作簿：预设=最新月往回 11/35/59/119 个月或 2000-01；自定义=起止年月。
+        /// 标签文字显示实际可见的月份（初始=逻辑窗口，缩放/平移后跟随视图）。</summary>
         private void RefreshWindow()
         {
             int sKey, eKey;
             int sIdx, eIdx;
             ComputeWindow(out sKey, out eKey, out sIdx, out eIdx);
             _chart.SetWindow(sIdx, eIdx);
-            _windowText = MonthUtil.Text(sKey) + " ~ " + MonthUtil.Text(eKey);
+            UpdateWindowLabel();
+        }
+
+        private void UpdateWindowLabel()
+        {
+            _windowText = _chart.VisibleMonthText;
             _lblWindow.Text = "当前窗口  " + _windowText;
             _lblWindow.Location = new Point(
                 (int)(ClientSize.Width - 16f * _sc - _lblWindow.Width),
@@ -397,6 +502,15 @@ namespace CnUs
                 _chart.HoverIndex = _intendedHover;
             }
             RefreshAll();
+            // --zoom / --pan（独审修订：缩放与平移可命令行驱动，与滚轮/拖动同一批方法；
+            // 无头模式先确保绘图区矩形已按布局尺寸算好，像素换算才有依据）
+            if (o.ZoomFactor > 0.0 || o.PanPixels != 0)
+            {
+                _chart.EnsurePlotRect(MeasureGraphics());
+                if (o.ZoomFactor > 0.0) _chart.ZoomAtCenter(o.ZoomFactor);
+                if (o.PanPixels != 0) _chart.PanByPixels(o.PanPixels);
+                UpdateWindowLabel();
+            }
         }
 
         private void OnAddData()
@@ -428,6 +542,45 @@ namespace CnUs
             }
         }
 
+        /// <summary>联网更新（「更新数据」按钮与启动自动检查共用）：后台线程取数，
+        /// 完成后回 UI 线程合并刷新。取数期间按钮禁用并显示「正在更新…」；
+        /// 结果写状态行（成功：数据截至月份/快照生成时间/来源；失败：一句人话加重试
+        /// 提示，按 S4 区分原因），不弹阻塞对话框。失败不改变任何数据。</summary>
+        private void OnUpdateData()
+        {
+            if (_updating) return;
+            _updating = true;
+            _btnUpdate.Enabled = false;
+            _btnUpdate.Text = "正在更新…";
+            _lblUpdate.Text = "正在更新…（后台进行，可继续查看图表）";
+            System.Threading.Thread worker = new System.Threading.Thread(delegate()
+            {
+                string msg;
+                bool ok = _online.FetchLatest(out msg);
+                try
+                {
+                    BeginInvoke((MethodInvoker)delegate
+                    {
+                        _updating = false;
+                        _btnUpdate.Enabled = true;
+                        _btnUpdate.Text = "更新数据";
+                        if (ok)
+                        {
+                            // 快照可用（含“已是最新”）→ 重新合并：内置 → 联网 → 用户补录
+                            _store.UpdateOnline(_online.GetRows());
+                            RefreshAll();
+                        }
+                        // 更新结果与用户数据问题（若有）同屏呈现，互不顶掉
+                        _lblUpdate.Text = CombineStatus(UserNote(), msg);
+                    });
+                }
+                catch (ObjectDisposedException) { }
+                catch (InvalidOperationException) { }   // 窗口已关闭：结果已在落盘文件里
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+
         /// <summary>
         /// 几何自检数据：每个 UI 元素的矩形（控件用 Bounds；卡片内文字与绘图区用
         /// GDI 实测）。tests/exe_selftest.py 断言：全部落在客户区内、两两不重叠
@@ -437,26 +590,28 @@ namespace CnUs
         {
             StringBuilder b = new StringBuilder(2048);
             b.Append("{");
-            AppendRect(b, "title", _lblTitle.Bounds);
-            AppendRect(b, "subtitle", _lblSubtitle.Bounds);
+            AppendRect(b, "title", AutoRect(_lblTitle));
+            AppendRect(b, "subtitle", AutoRect(_lblSubtitle));
             for (int si = 0; si < 4; si++) AppendRect(b, "card" + si, _cards[si].Bounds);
-            AppendRect(b, "preset_label", _lblPreset.Bounds);
+            AppendRect(b, "preset_label", AutoRect(_lblPreset));
             AppendRect(b, "preset_combo", _cboPreset.Bounds);
-            AppendRect(b, "from_label", _lblFrom.Bounds);
+            AppendRect(b, "from_label", AutoRect(_lblFrom));
             AppendRect(b, "from_picker", _dtpFrom.Bounds);
-            AppendRect(b, "to_label", _lblTo.Bounds);
+            AppendRect(b, "to_label", AutoRect(_lblTo));
             AppendRect(b, "to_picker", _dtpTo.Bounds);
-            AppendRect(b, "window_label", _lblWindow.Bounds);
-            AppendRect(b, "check_label", _lblCheck.Bounds);
-            for (int si = 0; si < 4; si++) AppendRect(b, "chk" + si, _chk[si].Bounds);
+            AppendRect(b, "window_label", AutoRectWindow());
+            AppendRect(b, "check_label", AutoRect(_lblCheck));
+            for (int si = 0; si < 4; si++) AppendRect(b, "chk" + si, AutoRect(_chk[si]));
             AppendRect(b, "btn_add", _btnAdd.Bounds);
             AppendRect(b, "btn_update", _btnUpdate.Bounds);
             AppendRect(b, "btn_reset", _btnReset.Bounds);
+            AppendRect(b, "update_status", _lblUpdate.Bounds);
             AppendRect(b, "chart", _chart.Bounds);
             AppendRect(b, "foot1", _lblFoot1.Bounds);
             AppendRect(b, "foot2", _lblFoot2.Bounds);
 
-            using (Graphics g = CreateGraphics())
+            // 测量用 Graphics：--dpi 强制时按该分辨率测量（与布局同比例）；不释放
+            Graphics g = MeasureGraphics();
             {
                 float s = g.DpiX / 96f;
                 using (Font fName = Theme.FontBold(10f))
@@ -496,6 +651,87 @@ namespace CnUs
              .Append(",").Append(r.Width).Append(",").Append(r.Height).Append("],");
         }
 
+        /// <summary>--dpi 模拟下，AutoSize 控件（各文字标签）的实际尺寸按本机真实 DPI
+        /// 渲染；报告几何时按 强制DPI/真实DPI 换算，得到“真实跑在该 DPI 机器上”的尺寸。
+        /// 定宽控件（复选框/按钮/下拉等）布局本来就按强制 DPI 缩放，不换算。</summary>
+        private Rectangle AutoRect(Control c)
+        {
+            Rectangle r = c.Bounds;
+            if (_forcedDpi > 0 && _realDpi > 0 && c.AutoSize)
+            {
+                float ratio = _dpi / _realDpi;
+                r.Width = (int)Math.Round(r.Width * ratio);
+                r.Height = (int)Math.Round(r.Height * ratio);
+            }
+            return r;
+        }
+
+        /// <summary>「当前窗口」右锚标签：换算后按右锚重算 X。</summary>
+        private Rectangle AutoRectWindow()
+        {
+            Rectangle r = AutoRect(_lblWindow);
+            if (_forcedDpi > 0)
+                r.X = ClientSize.Width - (int)(16f * _sc) - r.Width;
+            return r;
+        }
+
+        /// <summary>dump-state 的 online 节：最近一次更新状态（分类 + 原文）、已采纳
+        /// 快照的 last_month / generated_at / source_commit / 来源取数状态、落盘文件在否。</summary>
+        private string BuildOnlineJson()
+        {
+            StringBuilder b = new StringBuilder(512);
+            b.Append("{");
+            b.Append("\"status_kind\": ").Append(_online.LastStatusKind == null ? "null" : Json.Q(_online.LastStatusKind));
+            b.Append(", \"status\": ").Append(_online.LastStatus == null ? "null" : Json.Q(_online.LastStatus));
+            b.Append(", \"rows\": ").Append(_online.GetRows().Count);
+            OnlineMeta m = _online.Meta;
+            if (m != null)
+            {
+                b.Append(", \"last_month\": ").Append(Json.Q(m.LastMonth));
+                b.Append(", \"generated_at\": ").Append(Json.Q(m.GeneratedAt));
+                b.Append(", \"source_commit\": ").Append(Json.Q(m.SourceCommit));
+                b.Append(", \"cn_ok\": ").Append(m.CnOk ? "true" : "false");
+                b.Append(", \"us_ok\": ").Append(m.UsOk ? "true" : "false");
+            }
+            else
+            {
+                b.Append(", \"last_month\": null, \"generated_at\": null, \"source_commit\": null, \"cn_ok\": null, \"us_ok\": null");
+            }
+            b.Append(", \"data_file\": ").Append(File.Exists(_online.DataFilePath) ? "true" : "false");
+            b.Append(", \"meta_file\": ").Append(File.Exists(_online.MetaFilePath) ? "true" : "false");
+            b.Append("}");
+            return b.ToString();
+        }
+
+        /// <summary>dump-state 的 user_data 节：逐行问题、文件级读取失败、严重性
+        /// （读不了/全坏 → 交互模式弹窗）。</summary>
+        private string BuildUserDataJson()
+        {
+            StringBuilder b = new StringBuilder(256);
+            b.Append("{");
+            b.Append("\"file_exists\": ").Append(_userProvider.FileExists ? "true" : "false");
+            b.Append(", \"rows\": ").Append(_store.UserRowCount);
+            List<string> bad = _userProvider.BadLines;
+            b.Append(", \"bad_lines\": [");
+            if (bad != null)
+            {
+                for (int i = 0; i < bad.Count; i++)
+                {
+                    if (i > 0) b.Append(", ");
+                    b.Append(Json.Q(bad[i]));
+                }
+            }
+            b.Append("]");
+            b.Append(", \"read_error\": ").Append(_userProvider.ReadError == null ? "null" : Json.Q(_userProvider.ReadError));
+            bool severe = _userProvider.SevereProblem != null
+                || (_userProvider.FileExists && _store.UserRowCount == 0
+                    && bad != null && bad.Count > 0);
+            b.Append(", \"severe\": ").Append(severe ? "true" : "false");
+            b.Append(", \"note\": ").Append(Json.Q(UserNote()));
+            b.Append("}");
+            return b.ToString();
+        }
+
         private string ViewToken()
         {
             string p = _cboPreset.SelectedItem as string;
@@ -516,7 +752,7 @@ namespace CnUs
         {
             StringBuilder b = new StringBuilder(96 * 1024);
             b.Append("{\n");
-            b.Append("  \"exe\": \"中美利率与CPI四曲线 1.0（第1段·离线）\",\n");
+            b.Append("  \"exe\": \"中美利率与CPI四曲线 1.1（第2段·联网更新）\",\n");
             b.Append("  \"dpi\": ").Append(CurrentDpi).Append(",\n");
             b.Append("  \"data_dir\": ").Append(Json.Q(_dataDir)).Append(",\n");
             b.Append("  \"user_rows\": ").Append(_store.UserRowCount).Append(",\n");
@@ -535,6 +771,12 @@ namespace CnUs
             b.Append("  \"view\": ").Append(Json.Q(ViewToken())).Append(",\n");
             b.Append("  \"window_text\": ").Append(Json.Q(_windowText)).Append(",\n");
             b.Append("  \"client_size\": [").Append(ClientSize.Width).Append(", ").Append(ClientSize.Height).Append("],\n");
+            b.Append("  \"online\": ").Append(BuildOnlineJson()).Append(",\n");
+            b.Append("  \"update_status\": ").Append(Json.Q(_lblUpdate.Text)).Append(",\n");
+            b.Append("  \"user_data\": ").Append(BuildUserDataJson()).Append(",\n");
+            b.Append("  \"update_button\": {\"enabled\": ")
+             .Append(_btnUpdate.Enabled ? "true" : "false")
+             .Append(", \"text\": ").Append(Json.Q(_btnUpdate.Text)).Append("},\n");
             b.Append("  \"ui_bounds\": ").Append(BuildUiBoundsJson()).Append(",\n");
             if (_chart.HoverIndex >= 0 && _chart.HoverIndex < _store.Count)
             {
@@ -604,7 +846,12 @@ namespace CnUs
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _tip != null) _tip.Dispose();
+            if (disposing)
+            {
+                if (_tip != null) _tip.Dispose();
+                if (_measureG != null) _measureG.Dispose();
+                if (_measureBmp != null) _measureBmp.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

@@ -1,4 +1,4 @@
-// 作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
+// 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 // ChartControl.cs — GDI+ 自绘四曲线图：双缓冲、抗锯齿、整年/整月横轴刻度、
 // 整洁纵轴、浅色网格、零线、空值断线；悬停竖参考线+高亮点+数值面板；
 // 滚轮缩放、拖动平移、双击复位。设计令牌见 UiUtil.cs（docs/DESIGN.md）。
@@ -22,8 +22,12 @@ namespace CnUs
         private int _winStart = 0, _winEnd = 1;            // 逻辑窗口（预设/自定义）
         private bool _dragging = false;
         private int _dragX = 0;
-        private double _dragViewStart = 0.0, _dragViewEnd = 1.0;
+        private double _dragViewStart = 0.0, _dragViewEnd = 0.0;
         public int HoverIndex = -1;
+
+        /// <summary>视图（缩放/平移/复位）变化通知；主窗口的「当前窗口」标签随之
+        /// 显示实际可见的月份范围（--zoom/--pan 与真实鼠标走同一批方法）。</summary>
+        public event EventHandler ViewChanged;
 
         private RectangleF _plot = RectangleF.Empty;
         private double _yMin = 0.0, _yMax = 1.0;
@@ -62,6 +66,60 @@ namespace CnUs
             _viewStart = _winStart;
             _viewEnd = Math.Max(_winEnd, _winStart + 1);
             Invalidate();
+            RaiseViewChanged();
+        }
+
+        private void RaiseViewChanged()
+        {
+            EventHandler h = ViewChanged;
+            if (h != null) h(this, EventArgs.Empty);
+        }
+
+        /// <summary>当前实际可见的月份范围文本（缩放/平移后可与逻辑窗口不同）。</summary>
+        public string VisibleMonthText
+        {
+            get
+            {
+                if (_store == null || _store.Count == 0) return "";
+                int a = Clamp((int)Math.Ceiling(_viewStart), 0, _store.Count - 1);
+                int b = Clamp((int)Math.Floor(_viewEnd), 0, _store.Count - 1);
+                if (b < a) b = a;
+                return MonthUtil.Text(_store.Rows[a].MonthKey) + " ~ "
+                    + MonthUtil.Text(_store.Rows[b].MonthKey);
+            }
+        }
+
+        /// <summary>用给定 Graphics 计算（并缓存）绘图区矩形——无头模式尚未绘制时，
+        /// 供 --zoom/--pan 的像素换算使用。</summary>
+        public void EnsurePlotRect(Graphics g)
+        {
+            _plot = ComputePlotRectWith(g);
+        }
+
+        /// <summary>以视图中心为锚缩放：factor>1 放大、&lt;1 缩小（与滚轮同一换算，
+        /// 供 --zoom 与测试调用）。</summary>
+        public void ZoomAtCenter(double factor)
+        {
+            if (_store == null || _store.Count == 0) return;
+            double span = _viewEnd - _viewStart;
+            if (span <= 0) return;
+            double newSpan = Math.Max(2.0, Math.Min(span / factor, _store.Count + 1.6));
+            double anchor = (_viewStart + _viewEnd) / 2.0;
+            ShiftView(anchor - 0.5 * newSpan, newSpan);
+            Invalidate();
+            RaiseViewChanged();
+        }
+
+        /// <summary>按像素平移：dx>0 相当于鼠标向右拖（看到更早的月份；与拖动同一换算，
+        /// 供 --pan 与测试调用）。</summary>
+        public void PanByPixels(int dx)
+        {
+            if (_store == null || _store.Count == 0 || _plot.Width <= 0 || dx == 0) return;
+            double span = _viewEnd - _viewStart;
+            double dxIdx = -(double)dx / _plot.Width * span;
+            ShiftView(_viewStart + dxIdx, span);
+            Invalidate();
+            RaiseViewChanged();
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -130,7 +188,7 @@ namespace CnUs
             _yMax = vmax + padv;
 
             using (Pen gridPen = new Pen(Theme.Grid, (float)(0.75 * dpi / 72.0)))
-            using (Pen zeroPen = new Pen(Theme.AxisLine, (float)(1.0 * dpi / 72.0)))
+            using (Pen zeroPen = new Pen(Theme.ZeroLine, (float)(1.75 * dpi / 72.0)))   // 零线加深加粗（独审修订）
             using (Pen axisPen = new Pen(Theme.AxisLine, (float)(1.0 * dpi / 72.0)))
             using (SolidBrush txtBrush = new SolidBrush(Theme.AxisText))
             using (StringFormat fRight = new StringFormat(StringFormatFlags.NoWrap))
@@ -140,14 +198,26 @@ namespace CnUs
 
                 // 网格 + 纵轴标签
                 double step = NiceScale.Step(_yMax - _yMin, 8);
+                // 独审修订：窗口内有负值时至少给出一个负刻度——把下界对齐到下一个
+                // 负刻度。仅当负向深度已达半个刻度以上才扩展（避免为一两格的浅负
+                // 值拉出大片空白）；典型场景：1998–2002 中国CPI同比、2009 美国CPI同比。
+                if (_yMin < 0.0)
+                {
+                    double firstTick = Math.Ceiling(_yMin / step) * step;
+                    if (firstTick >= -1e-9 && _yMin <= firstTick - 0.5 * step)
+                        _yMin = firstTick - step;
+                }
                 string yfmt = step >= 0.95 ? "0" : (step >= 0.095 ? "0.0" : "0.00");
                 double t = Math.Ceiling(_yMin / step) * step;
                 while (t <= _yMax + 1e-9)
                 {
                     float py = YOf(t);
-                    g.DrawLine(gridPen, plotL, py, plotR, py);
-                    g.DrawString(t.ToString(yfmt, CultureInfo.InvariantCulture), _fAxis, txtBrush,
-                        new RectangleF(plotL - 48f * s, py - 9f * s, 42f * s, 18f * s), fRight);
+                    if (py >= plotT - 0.5f && py <= plotB + 0.5f)
+                    {
+                        g.DrawLine(gridPen, plotL, py, plotR, py);
+                        g.DrawString(t.ToString(yfmt, CultureInfo.InvariantCulture), _fAxis, txtBrush,
+                            new RectangleF(plotL - 48f * s, py - 9f * s, 42f * s, 18f * s), fRight);
+                    }
                     t += step;
                 }
                 // 零线
@@ -173,18 +243,42 @@ namespace CnUs
             List<string> tickLabels;
             ComputeXTicks(i0, i1, out tickIdx, out tickLabels);
             using (SolidBrush txtBrush = new SolidBrush(Theme.AxisText))
+            using (Pen tickPen = new Pen(Theme.AxisLine, 1f * s))
+            using (StringFormat fNear = new StringFormat(StringFormatFlags.NoWrap))
+            using (StringFormat fFar = new StringFormat(StringFormatFlags.NoWrap))
             using (StringFormat fCenter = new StringFormat(StringFormatFlags.NoWrap))
             {
+                fNear.Alignment = StringAlignment.Near;
+                fFar.Alignment = StringAlignment.Far;
                 fCenter.Alignment = StringAlignment.Center;
+                // 先收集落在绘图区内的刻度：首刻度贴左缘、末刻度贴右缘绘制（独审修订：
+                // 不再被边缘抑制带丢弃），中间刻度居中、仅抑制贴边者
+                List<int> vis = new List<int>();
                 for (int j = 0; j < tickIdx.Count; j++)
                 {
                     float x = XOf(tickIdx[j]);
-                    if (x < plotL - 0.5f || x > plotR + 0.5f) continue;
-                    using (Pen tickPen = new Pen(Theme.AxisLine, 1f * s))
-                        g.DrawLine(tickPen, x, plotB, x, plotB + 4f * s);
-                    if (x >= plotL + 18f * s && x <= plotR - 18f * s)
+                    if (x >= plotL - 0.5f && x <= plotR + 0.5f) vis.Add(j);
+                }
+                for (int vi = 0; vi < vis.Count; vi++)
+                {
+                    int j = vis[vi];
+                    float x = XOf(tickIdx[j]);
+                    g.DrawLine(tickPen, x, plotB, x, plotB + 4f * s);
+                    if (vi == 0 && x < plotL + 18f * s)
+                    {
+                        g.DrawString(tickLabels[j], _fAxis, txtBrush,
+                            new RectangleF(plotL, plotB + 6f * s, 68f * s, 16f * s), fNear);
+                    }
+                    else if (vi == vis.Count - 1 && x > plotR - 18f * s)
+                    {
+                        g.DrawString(tickLabels[j], _fAxis, txtBrush,
+                            new RectangleF(plotR - 68f * s, plotB + 6f * s, 68f * s, 16f * s), fFar);
+                    }
+                    else if (x >= plotL + 18f * s && x <= plotR - 18f * s)
+                    {
                         g.DrawString(tickLabels[j], _fAxis, txtBrush,
                             new RectangleF(x - 34f * s, plotB + 6f * s, 68f * s, 16f * s), fCenter);
+                    }
                 }
             }
 
@@ -401,6 +495,7 @@ namespace CnUs
                 double ns = _dragViewStart + dxIdx;
                 ShiftView(ns, span);
                 Invalidate();
+                RaiseViewChanged();
                 return;
             }
             if (_store.Count > 0 && _plot.Width > 0)
@@ -459,6 +554,7 @@ namespace CnUs
             double ns = anchor - ratio * newSpan;
             ShiftView(ns, newSpan);
             Invalidate();
+            RaiseViewChanged();
             base.OnMouseWheel(e);
         }
         protected override void OnDoubleClick(EventArgs e)

@@ -1,4 +1,4 @@
-// 作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
+// 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 // UiUtil.cs — 设计令牌（docs/DESIGN.md 的 Windows 版取值）、字体、月份工具、
 // 整洁刻度、JSON 输出与数值文案。
 using System;
@@ -24,6 +24,7 @@ namespace CnUs
         public static readonly Color AxisText = Color.FromArgb(71, 85, 105);     // #475569
         public static readonly Color Grid = Color.FromArgb(229, 231, 235);       // #E5E7EB
         public static readonly Color AxisLine = Color.FromArgb(203, 213, 225);   // #CBD5E1
+        public static readonly Color ZeroLine = Color.FromArgb(100, 116, 139);   // #64748B 零线（比网格深、比轴字浅）
         public static readonly Color Border = Color.FromArgb(226, 232, 240);     // #E2E8F0
         public static readonly Color ChartBg = Color.White;
         public static readonly Color HoverLine = Color.FromArgb(148, 163, 184);  // #94A3B8
@@ -66,6 +67,20 @@ namespace CnUs
             return Key(y, m);
         }
         public static int KeyOf(DateTime dt) { return Key(dt.Year, dt.Month); }
+
+        /// <summary>严格 YYYY-MM（长度 7、第 5 位是“-”、其余为数字、月份 01-12）。
+        /// 供联网快照的月份列与 meta.last_month 校验（比 KeyOf 的宽格式更严）。</summary>
+        public static bool IsStrictYm(string s)
+        {
+            if (s == null || s.Length != 7 || s[4] != '-') return false;
+            for (int i = 0; i < 7; i++)
+            {
+                if (i == 4) continue;
+                if (s[i] < '0' || s[i] > '9') return false;
+            }
+            int m = (s[5] - '0') * 10 + (s[6] - '0');
+            return m >= 1 && m <= 12;
+        }
     }
 
     /// <summary>纵轴整洁刻度步长（1 / 2 / 2.5 / 5 × 10^n）。</summary>
