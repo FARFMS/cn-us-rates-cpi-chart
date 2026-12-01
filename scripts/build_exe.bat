@@ -1,7 +1,7 @@
 @echo off
 rem build_exe.bat - one command: data snapshot + csc build -> dist exe
 rem Usage (repo root or anywhere): scripts\build_exe.bat [extra args passed to build_exe.py]
-rem Author: Wang Hongfeng <wanghongfeng@mozihealthcare.cn> (wanghongfeng@mozihealthcare.cn)
+rem 作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 rem NOTE: must be saved with CRLF line endings - cmd.exe misparses LF-only batch files.
 setlocal
 cd /d "%~dp0.."

@@ -4,7 +4,7 @@
 基金利率 / 美国 CPI 同比四组月度数据 + 一张以时间为横轴的四曲线总览图。
 末尾追加新数据后，曲线与「最新读数」自动延伸——不需要任何操作。
 
-作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 
 ## 怎么用（三步）
 

@@ -8,7 +8,7 @@ run_all.py — 自检总入口：结构 → 数据 → COM 交互，三个脚本
 
 COM 阶段会短暂弹出 Excel 窗口（Export 需要可见渲染），结束自动关闭，属预期。
 
-作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 """
 from __future__ import annotations
 

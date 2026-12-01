@@ -14,7 +14,7 @@ V5 渲染：导出总览图 PNG（全部/近1年），PIL 统计四色线像素�
          与 Excel 提示设置。
 V6 打开无损：原文件哈希在验证前后不变（所有操作只发生在副本上）。
 
-作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 """
 from __future__ import annotations
 

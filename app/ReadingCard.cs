@@ -1,4 +1,4 @@
-// 作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
+// 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 // ReadingCard.cs — 顶部读数卡：指标名（系列色）/ 最新值（大号）/ 最新月份。
 // 底色为系列色 6% 混白，边框 #E2E8F0（同工作簿卡片样式）。
 using System;

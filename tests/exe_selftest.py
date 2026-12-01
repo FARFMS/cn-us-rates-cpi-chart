@@ -22,7 +22,7 @@
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
 
-作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 """
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ SERIES_KEYS = ["cn_rate", "cn_cpi", "us_ff", "us_cpi"]
 ALLOWED_ASSEMBLIES = {
     "mscorlib", "System", "System.Core", "System.Drawing", "System.Windows.Forms",
 }
-EXPECTED_WB_SHA = "a878825268c8437061d705e74239e2bfb655b0b45e9251816e81b8841c2c4e72"
+EXPECTED_WB_SHA = "ec424c28e25034cc8a0069e2493256e359b688f1c76a0c3f0685278a7841e0fd"  # 仓库当前入库的工作簿；重建或另存工作簿后同步
 
 
 # ---------------------------------------------------------------- 基础工具

@@ -6,7 +6,7 @@ verify_structure.py — V1 结构自检：表/维度/图表数、无宏、无外
 用法:
     uv run --with openpyxl python tests/verify_structure.py [工作簿路径]
 
-作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 """
 from __future__ import annotations
 

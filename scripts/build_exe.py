@@ -13,7 +13,7 @@
        连同快照（嵌入资源 CnUs.BuiltinCsv）与 app/app.manifest 编成单文件 WinForms exe。
     产物不依赖 Python：数据以资源编进 exe，运行期零第三方组件。
 
-作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 """
 from __future__ import annotations
 

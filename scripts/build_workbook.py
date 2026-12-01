@@ -19,7 +19,7 @@ build_workbook.py — 从 data/raw 的四个 CSV 一条命令重建《中美利�
     图表 5 个 sheet 级定义名称(chtX/chtCNRate/chtCNCPI/chtUSFF/chtUSCPI)
     = INDEX(...)区间；空值 DisplayBlanksAs=gap（断线，不掉 0）。
 
-作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 """
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ import json
 import os
 import sys
 
-AUTHOR = "王洪峰 <wanghongfeng@mozihealthcare.cn>"
+AUTHOR = "王虹峰 <wanghongfeng@mozihealthcare.cn>"
 
 # ---------------------------------------------------------------- 设计令牌
 # 依据 docs/DESIGN.md（ui-ux-pro-max 检索 + 对比度实测）：

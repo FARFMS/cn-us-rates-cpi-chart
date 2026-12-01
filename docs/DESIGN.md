@@ -5,7 +5,7 @@
 「检索结论 → Excel 约束」的交叉处定稿。字体与颜色均取 Excel 内置可用的
 中文字体与标准 RGB，不依赖任何外部资源（R7：无外部链接）。
 
-作者：王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 
 ## 一、设计检索结果（摘要）
 

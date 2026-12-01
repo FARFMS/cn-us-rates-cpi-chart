@@ -9,7 +9,7 @@ verify_data.py — V2 数据自检：工作簿「数据」表逐行与 data/raw 
 比对内容：行数（月份全集）、逐月连续、每列非空值/缺值位置、抽样值（首/末/每 12 行）、
 数字格式（利率 0.00、CPI 0.0#）、月份列为真日期。
 
-作者: 王洪峰 <wanghongfeng@mozihealthcare.cn>
+作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
 """
 from __future__ import annotations
 
