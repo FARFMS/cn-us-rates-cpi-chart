@@ -219,16 +219,17 @@ namespace CnUs
             catch { }
         }
 
-        /// <summary>GET 一个 URL。deadlineTick 为 Environment.TickCount 绝对时刻（0=不限）：
-        /// 请求发出前与响应流读取中途都会检查，超预算即中止（整体时长兜底）。</summary>
-        public static byte[] Get(string url, string accept, int deadlineTick)
+        /// <summary>GET 一个 URL。startTick 为预算起点的 Environment.TickCount（0=不限）：
+        /// 请求发出前与响应流读取中途都会检查；用差值比较（TickCount - startTick）而非
+        /// 绝对时刻比较，回绕点（约 24.9 天）附近也不会失效（N-3）。</summary>
+        public static byte[] Get(string url, string accept, int startTick)
         {
             HttpWebRequest req = (HttpWebRequest)WebRequest.Create(url);
             HttpWebResponse resp = null;
             try
             {
-                if (deadlineTick > 0 && Environment.TickCount > deadlineTick)
-                    throw new NetFetchException("timeout", "联网检查总时长超限");
+                if (startTick != 0 && Environment.TickCount - startTick >= OnlineDataProvider.TotalBudgetMs)
+                    throw new NetFetchException("budget", "联网检查总时长超限");
                 req.Method = "GET";
                 req.UserAgent = UserAgent;
                 req.Accept = accept;
@@ -256,8 +257,8 @@ namespace CnUs
                         ms.Write(buf, 0, n);
                         if (ms.Length > MaxResponseBytes)
                             throw new NetFetchException("too_large", "响应超过 2MB 上限");
-                        if (deadlineTick > 0 && Environment.TickCount > deadlineTick)
-                            throw new NetFetchException("timeout", "联网检查总时长超限");   // 慢滴流兜底
+                        if (startTick != 0 && Environment.TickCount - startTick >= OnlineDataProvider.TotalBudgetMs)
+                            throw new NetFetchException("budget", "联网检查总时长超限");   // 慢滴流兜底（回绕安全）
                     }
                     return ms.ToArray();
                 }
@@ -617,12 +618,12 @@ namespace CnUs
 
         /// <summary>查最新提交号。返回 40 位小写十六进制；失败返回 null 且 failNote 带原因
         /// （超时 / HTTP 403 限额 / 格式不对等——此时调用方退回按 @main 取）。</summary>
-        private string QuerySha(out string failNote, int deadlineTick)
+        private string QuerySha(out string failNote, int startTick)
         {
             failNote = null;
             try
             {
-                byte[] body = HttpFetch.Get(ShaUrl, "application/vnd.github.3.sha", deadlineTick);
+                byte[] body = HttpFetch.Get(ShaUrl, "application/vnd.github.3.sha", startTick);
                 if (body == null || body.Length == 0 || body.Length > 128) { failNote = "提交号响应异常"; return null; }
                 string t = Encoding.UTF8.GetString(body).Trim();
                 if (t.Length != 40) { failNote = "提交号长度应为 40，实际 " + t.Length; return null; }
@@ -641,14 +642,14 @@ namespace CnUs
         }
 
         /// <summary>按引用取 data.csv + meta.json 两个字节串；任一失败返回 null（err 带原因）。</summary>
-        private byte[][] FetchPair(string refName, out NetFetchException err, int deadlineTick)
+        private byte[][] FetchPair(string refName, out NetFetchException err, int startTick)
         {
             err = null;
             byte[] data;
-            try { data = HttpFetch.Get(CdnFileUrl(refName, "data.csv"), "*/*", deadlineTick); }
+            try { data = HttpFetch.Get(CdnFileUrl(refName, "data.csv"), "*/*", startTick); }
             catch (NetFetchException ex) { err = ex; return null; }
             byte[] meta;
-            try { meta = HttpFetch.Get(CdnFileUrl(refName, "meta.json"), "*/*", deadlineTick); }
+            try { meta = HttpFetch.Get(CdnFileUrl(refName, "meta.json"), "*/*", startTick); }
             catch (NetFetchException ex) { err = ex; return null; }
             return new byte[][] { data, meta };
         }
@@ -678,20 +679,20 @@ namespace CnUs
         private bool FetchCore(out string status)
         {
             int baseline = ComputeBaselineKey();
-            // 独审 M-4：整体时长预算（查询提交号 + 取两件套 + 响应流全部计入；
-            // 每个请求发出前与流读取中途都会检查截止时刻）
-            int deadlineTick = Environment.TickCount + TotalBudgetMs;
+            // 独审 M-4 + N-3：整体时长预算起点（查询提交号 + 取两件套 + 响应流全部计入；
+            // 每个请求发出前与流读取中途都做差值检查，回绕安全）
+            int startTick = Environment.TickCount;
 
             // 1) 查提交号（失败只降级：改按 @main 取，不算失败；@main 会被 CDN 缓存
             //    约 12 小时，状态里如实说明“可能略有延迟”）
             string shaFail;
-            string sha = QuerySha(out shaFail, deadlineTick);
+            string sha = QuerySha(out shaFail, startTick);
             string refName = (sha != null) ? sha : "main";
 
             // 2) 按引用取快照两件套（提交号可用时只取 @提交号——那是最新内容；
             //    查询失败时直接按 @main 取）
             NetFetchException err;
-            byte[][] pair = FetchPair(refName, out err, deadlineTick);
+            byte[][] pair = FetchPair(refName, out err, startTick);
             if (pair == null)
             {
                 status = DescribeNetError(err);
@@ -775,6 +776,7 @@ namespace CnUs
         {
             if (err == null) return "error";
             if (err.Category == "too_large") return "bad_content";
+            if (err.Category == "budget") return "timeout";   // 预算耗尽归超时类，但文案分开（N-1）
             return err.Category;   // "unreachable" | "timeout" | "http"
         }
 
@@ -783,6 +785,8 @@ namespace CnUs
             if (err == null) return "更新失败：未知错误，已保留现有数据，可稍后重试。";
             switch (err.Category)
             {
+                case "budget":   // N-1：总预算耗尽要有专属文案，不再被吞进“连接或读取超时”
+                    return "更新失败：本次联网检查总时长超限（45 秒预算已用尽，网络过慢），已保留现有数据，可稍后点「更新数据」重试。";
                 case "timeout":
                     return "更新失败：连接或读取超时，已保留现有数据，可稍后点「更新数据」重试。";
                 case "http":

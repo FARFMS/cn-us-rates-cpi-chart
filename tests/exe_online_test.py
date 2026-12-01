@@ -45,6 +45,7 @@
 from __future__ import annotations
 
 import hashlib
+import datetime
 import http.server
 import json
 import os
@@ -351,8 +352,22 @@ def step_bad_content(rep, srv):
     bad_gap = ("\n".join(gapped) + "\n").encode("utf-8")
     m_gap = make_meta(bad_gap, len(gapped) - 1, gapped[-1].split(",")[0])
     cases.append(("month_gap", bad_gap, m_gap))
-    # 未来月（独审 M-6：追加远未来行 2027-06）
-    future = list(lines) + ["2027-06,3.0,1.0,3.0,2.0"]
+    # 未来月（独审 M-6 + N-2：追加**连续**的未来月序列，连续性放行、
+    # 真正踩到“末月晚于当前月+2 容差上限”分支——原用例 2026-11 后直接跳 2027-06，
+    # 先被连续性拦下，上界分支是死路）
+    today = datetime.date.today()
+    last_y, last_m = map(int, lines[-1].split(",")[0].split("-"))
+    y, m = last_y, last_m + 1                   # 好快照末月的下一月，保证严格递增且连续
+    if m > 12:
+        y, m = y + 1, 1
+    limit = (today.year * 12 + today.month) + 3   # 超过“当前月 + 2”容差 1 个月，必然越界
+    fut = []
+    while y * 12 + m <= limit:
+        fut.append("%04d-%02d,3.0,1.0,3.0,2.0" % (y, m))
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+    future = list(lines) + fut
     bad_future = ("\n".join(future) + "\n").encode("utf-8")
     m_future = make_meta(bad_future, len(future) - 1, future[-1].split(",")[0])
     cases.append(("future_month", bad_future, m_future))
@@ -366,6 +381,8 @@ def step_bad_content(rep, srv):
               and st["update_status_color"] == "warn"      # 独审 c：拒收态警示色
               and "校验未通过" in st["online"]["status"]
               and untouched(d))
+        if name == "future_month":          # N-2：断言确实由末月上界分支拒绝（非连续性）
+            ok = ok and "未来月" in st["online"]["status"] and "容差上限" in st["online"]["status"]
         per[name] = {"status": st["online"]["status"], "months": st["months_count"],
                      "online_files_written": not untouched(d), "PASS": ok}
         ok_all = ok_all and ok
@@ -434,11 +451,12 @@ def step_net_failures(rep, srv):
     drip_elapsed = time.time() - t0
     ok_c = (st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
             and st["online"]["status_kind"] == "timeout"
+            and "总时长超限" in st["online"]["status"]      # N-1：预算文案直达用户，不再被吞
             and 30.0 <= drip_elapsed <= 75.0
             and untouched(d))
     rep["net_drip_budget"] = {"status": st["online"]["status"], "months": st["months_count"],
                               "elapsed_s": round(drip_elapsed, 1),
-                              "note": "预算 45s 生效（流读取中途截止），未无限等待", "PASS": ok_c}
+                              "note": "预算 45s 生效（流读取中途截止），文案为总时长超限专属（N-1/N-3）", "PASS": ok_c}
     shutil.rmtree(d, ignore_errors=True)
     return ok_a and ok_b and ok_c
 
@@ -730,8 +748,10 @@ def step_real_smoke(rep):
         shutil.rmtree(d, ignore_errors=True)
         return False
     common_ok = (p.returncode == 0 and st is not None
-                 and st["months_count"] >= 442 and st["table"]["months"][0] == "1990-01"
-                 and all(st["series"][k]["points"] >= v for k, v in BUILTIN_POINTS.items()))
+                 and st["months_count"] >= 442 and st["table"]["months"][0] == "1990-01")
+    # N-4：不再断言四系列点数不低于写死的 BUILTIN_POINTS——官方修订把某月数值
+    # 合法改为空（点数减少）不应误判失败；发布态自洽由落盘 sha256 与 meta.rows
+    # 一致性保证（下文），失败态由“数据仍为纯内置”的严格断言保证。
     kind = st["online"]["status_kind"] if st else None
     if kind in ("updated", "uptodate"):
         # —— 已发布态：成功合并，且落盘自洽、重启仍在 ——
