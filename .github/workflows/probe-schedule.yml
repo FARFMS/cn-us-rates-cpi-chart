@@ -1,5 +1,5 @@
 name: probe-schedule
-# 临时诊断用：验证 GitHub 定时触发在本仓库是否生效；验证后删除。
+# 临时诊断用：验证 GitHub 定时触发在本仓库的生效情况；到期后自动禁用，事后删除。
 on:
   schedule:
     - cron: '*/5 * * * *'   # 每 5 分钟（仅诊断）
@@ -9,5 +9,18 @@ jobs:
   tick:
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      actions: write   # 仅用于到期后禁用本探针自身
     steps:
-      - run: 'echo "schedule tick at $(date -u +%Y-%m-%dT%H:%M:%SZ) event=$GITHUB_EVENT_NAME actor=$GITHUB_ACTOR"'
+      - name: Record one tick; self-disable after the deadline
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEADLINE_EPOCH: '1796209200'   # 2026-12-02T11:00:00Z
+        run: |
+          echo "tick now=$(date -u +%Y-%m-%dT%H:%M:%SZ) event=$GITHUB_EVENT_NAME cron=${{ github.event.schedule }} actor=$GITHUB_ACTOR run_created=${{ github.event.repository.updated_at }}"
+          if [ "$(date -u +%s)" -gt "$DEADLINE_EPOCH" ]; then
+            echo 'deadline passed: disabling this probe workflow'
+            gh api -X POST "repos/${{ github.repository }}/actions/workflows/probe-schedule.yml/disable"
+          else
+            echo 'within observation window'
+          fi
