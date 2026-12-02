@@ -19,7 +19,7 @@ name: update-snapshot
 
 on:
   schedule:
-    - cron: "*/10 * * * *"   # 每 4 小时一次（分钟避开整点）
+    - cron: "17 */4 * * *"   # 每 4 小时一次（分钟避开整点）
   workflow_dispatch:
 
 permissions:
