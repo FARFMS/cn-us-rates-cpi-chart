@@ -1,0 +1,13 @@
+name: probe-schedule
+# 临时诊断用：验证 GitHub 定时触发在本仓库是否生效；验证后删除。
+on:
+  schedule:
+    - cron: '*/5 * * * *'   # 每 5 分钟（仅诊断）
+  workflow_dispatch:
+permissions: {}
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - run: 'echo "schedule tick at $(date -u +%Y-%m-%dT%H:%M:%SZ) event=$GITHUB_EVENT_NAME actor=$GITHUB_ACTOR"'
