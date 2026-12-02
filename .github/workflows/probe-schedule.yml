@@ -17,7 +17,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DEADLINE_EPOCH: '1796209200'   # 2026-12-02T11:00:00Z
         run: |
-          echo "tick now=$(date -u +%Y-%m-%dT%H:%M:%SZ) event=$GITHUB_EVENT_NAME cron=${{ github.event.schedule }} actor=$GITHUB_ACTOR run_created=${{ github.event.repository.updated_at }}"
+          echo "tick now=$(date -u +%Y-%m-%dT%H:%M:%SZ) event=$GITHUB_EVENT_NAME cron=${{ github.event.schedule }} actor=$GITHUB_ACTOR run_id=$GITHUB_RUN_ID"
           if [ "$(date -u +%s)" -gt "$DEADLINE_EPOCH" ]; then
             echo 'deadline passed: disabling this probe workflow'
             gh api -X POST "repos/${{ github.repository }}/actions/workflows/probe-schedule.yml/disable"
