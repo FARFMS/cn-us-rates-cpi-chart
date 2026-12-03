@@ -13,8 +13,11 @@
 // 可解析且其中的 data_sha256 与 data.csv 字节的 sha256 一致；新快照 last_month 不早于
 // 当前在用数据的最后月份（防取到旧快照或被回退）。重叠月份的数值以快照为准（官方
 // 修订属正常，由 DataStore.Remerge 的覆盖顺序天然实现）。
-// 落盘：数据目录下 online_data.csv / online_meta.json，先写 .tmp 临时文件再替换；
-// 启动时坏文件（校验不过的落盘残留）直接忽略并继续用内置数据。
+// 落盘：数据目录下 online_data.csv / online_meta.json（写盘前先建数据目录——§8 C1，
+// 幂等且保持懒创建：不联网、不补录的运行不建空目录，只在确定要写盘的此刻建），
+// 先写 .tmp 临时文件再替换；启动时坏文件（校验不过的落盘残留）直接忽略并继续用
+// 内置数据。写不进去（含目录建不出来）时状态行如实说明并保留现有数据，数据目录
+// 完整路径与系统原因经悬停状态行与 --dump-state 的 update_detail 可查（§8 C2/U4）。
 // 状态文字按失败原因分类（S4）：网络不可达 / 超时 / 接口拒绝（已退回分支名时如实
 // 说明“可能略有延迟”）/ 内容校验不过 / 已是最新（正常态）/ 某来源未取到（数据照常
 // 使用，写明是哪一家）。
@@ -497,6 +500,11 @@ namespace CnUs
         /// <summary>独审 I-1①：用户已执行「恢复内置数据」——删除了落盘快照并清空在线层；
         /// 本次会话的启动自动检查跳过（手动「更新数据」不受限，取回新快照即自动复位）。</summary>
         public bool Discarded;
+        /// <summary>§8 C2：最近一次「落盘失败」（含目录建不出来）的可定位详情——数据
+        /// 目录完整路径 + 系统原因；null = 无此类失败（成功、网络失败、内容校验失败等
+        /// 都不设）。界面悬停状态行（MainForm.UpdateStatusTip）与 --dump-state 的
+        /// update_detail 字段都从这里取。</summary>
+        public string LastErrorDetail;
         public string DataFilePath { get { return Path.Combine(_dir, DataFileName); } }
         public string MetaFilePath { get { return Path.Combine(_dir, MetaFileName); } }
 
@@ -585,6 +593,7 @@ namespace CnUs
             LocalCorruptReason = null;
             LastStatus = null;
             LastStatusKind = null;
+            LastErrorDetail = null;
             Discarded = true;
         }
 
@@ -678,6 +687,7 @@ namespace CnUs
 
         private bool FetchCore(out string status)
         {
+            LastErrorDetail = null;   // §8 C2：每次取数前清空上次的「落盘失败」详情
             int baseline = ComputeBaselineKey();
             // 独审 M-4 + N-3：整体时长预算起点（查询提交号 + 取两件套 + 响应流全部计入；
             // 每个请求发出前与流读取中途都做差值检查，回绕安全）
@@ -744,12 +754,22 @@ namespace CnUs
             // 4) 全部通过 → 落盘（先临时文件再替换）并采纳
             try
             {
+                // §8 C1：写盘前先建数据目录（幂等，多级父目录一并创建）。此前全程序
+                // 只有「保存手工补录」（DataModel.SaveUserRows）会建目录，所以全新
+                // 电脑上「更新数据」/启动自动检查必然 DirectoryNotFoundException。仍保持
+                // 懒创建（U5）：只在确定要写盘的此刻建，不联网、不补录的运行不留空
+                // 目录；建不出来与写不进去同并入下面的「落盘失败」分支（U4）。
+                Directory.CreateDirectory(_dir);
                 AtomicWrite(DataFilePath, dataBytes);
                 AtomicWrite(MetaFilePath, metaBytes);
             }
             catch (Exception ex)
             {
-                status = "更新失败：快照落盘失败（" + ex.GetType().Name + "），已保留现有数据。";
+                // §8 C2：文案改说人话（新数据已取到、写不进本机的数据文件夹），kind
+                // 仍为 error；完整路径与系统原因进 LastErrorDetail，供悬停状态行与
+                // --dump-state 的 update_detail 定位（U4 的两处入口）。
+                LastErrorDetail = "数据目录：" + _dir + "；系统原因：" + ex.GetType().Name + "：" + ex.Message;
+                status = "更新失败：新数据已取到，但没能写入本机的数据文件夹（" + ex.GetType().Name + "），已保留现有数据。";
                 return Finish(false, "error", status);
             }
             _rows = rows;

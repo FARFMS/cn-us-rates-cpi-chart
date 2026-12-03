@@ -111,6 +111,7 @@ namespace CnUs
                 && _online.LastStatusKind != "updated" && _online.LastStatusKind != "uptodate";
             _updateStatusWarn = corrupt != null || fetchFailed;
             _lblUpdate.ForeColor = StatusColor(_updateStatusWarn);
+            UpdateStatusTip();   // §8 C2：--update-now 无头路径同样把落盘失败详情挂到悬停
         }
 
         /// <summary>测量用的 Graphics：--dpi 强制时按该分辨率创建（MeasureString 与
@@ -654,6 +655,16 @@ namespace CnUs
             return warn ? Theme.Warning : Theme.InkCaption;
         }
 
+        /// <summary>§8 C2：状态行悬停提示——联网更新「落盘失败」时给出可定位详情
+        /// （数据目录完整路径 + 系统原因，U4 ①）；无此类失败时清除提示，不残留上次的。
+        /// 文案本体仍在状态行（一行人话）；完整路径太长，悬停与 --dump-state 才展开。</summary>
+        private void UpdateStatusTip()
+        {
+            string detail = _online.LastErrorDetail;
+            if (detail != null && detail.Length > 0) _tip.SetToolTip(_lblUpdate, detail);
+            else _tip.SetToolTip(_lblUpdate, "");
+        }
+
         /// <summary>联网更新（「更新数据」按钮与启动自动检查共用）：后台线程取数，
         /// 完成后回 UI 线程合并刷新。取数期间按钮禁用并显示「正在更新…」；
         /// 结果写状态行（成功：数据截至月份/快照生成时间/来源；失败：一句人话加重试
@@ -691,6 +702,7 @@ namespace CnUs
                                 ? "本地快照已损坏（" + _online.LocalCorruptReason + "），已改用内置数据"
                                 : null,
                             UserNote()), msg);
+                        UpdateStatusTip();   // §8 C2：落盘失败详情可悬停查看（U4 ①）
                     });
                 }
                 catch (ObjectDisposedException) { }
@@ -900,6 +912,11 @@ namespace CnUs
             b.Append("  \"online\": ").Append(BuildOnlineJson()).Append(",\n");
             b.Append("  \"update_status\": ").Append(Json.Q(_lblUpdate.Text)).Append(",\n");
             b.Append("  \"update_status_color\": ").Append(_updateStatusWarn ? "\"warn\"" : "\"normal\"").Append(",\n");
+            // §8 C2：落盘失败的可定位详情（数据目录完整路径 + 系统原因），无失败为空串。
+            // update_tooltip 是状态行悬停提示的运行时读回（U4 ① 的可断言形式），与
+            // update_detail 同源（UpdateStatusTip 用同一 LastErrorDetail 赋值）。
+            b.Append("  \"update_detail\": ").Append(Json.Q(_online.LastErrorDetail == null ? "" : _online.LastErrorDetail)).Append(",\n");
+            b.Append("  \"update_tooltip\": ").Append(Json.Q(_tip.GetToolTip(_lblUpdate))).Append(",\n");
             b.Append("  \"custom_range_enabled\": ").Append(_dtpFrom.Enabled ? "true" : "false").Append(",\n");
             // 独审 Minor：「自定义起/止」已设定标志——显式 --from/--to 恰等于默认值时
             // ValueChanged 不触发（值未变化），是否置位只能从这里观察（测试断言用）

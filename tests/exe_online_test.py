@@ -40,6 +40,16 @@
         断言（--update-now 取到末月更靠后的快照后，恰等于新默认值的显式起止
         仍标 touched；无头路径数据在窗口创建前装配完，同会话「再前进」仅交互
         模式可遇，touched→不重置 的后半段由 exe_selftest 各用例覆盖）
+    O18（§8 C1/U1/U2/U5）全新电脑首次更新：数据目录不存在（连父级也不存在）→
+        --update-now 已更新、目录自动创建、落盘与快照逐字节一致、无 .tmp、
+        重启仍用快照；纯 --dump-state（不联网、不更新）之后目录仍未被创建
+        （U5 懒创建）。变体：快照不比本地新 + 目录不存在 → 「数据已是最新
+        （截至 …）」且照常落盘（U2）
+    O19（§8 C2/U4）写不进去时提示可定位：--data-dir 为已存在文件的子路径
+        （目录建不出来）→ update_status「更新失败…没能写入本机的数据文件夹…
+        已保留现有数据」、update_detail 与悬停提示 update_tooltip 都含数据
+        目录完整路径；数据保持内置、无落盘、无 .tmp（异常类型以实测为准，
+        断言不绑定类型名）
     截图（scratch/exe/v2/）：更新成功态（本地模拟，注明模拟）/ 已是最新态（模拟）/
     真实联网态（按快照仓库发布状态与实际结果命名：07_更新成功_真实已发布、
     07_已是最新_真实已发布、07_更新失败_真实未发布）；像素断言：强调按钮（独审 b）
@@ -711,6 +721,122 @@ def step_local_corrupt(rep, srv):
     return ok
 
 
+def step_fresh_dir_update(rep, srv):
+    """O18（§8 C1/U1/U2/U5）：全新电脑首次更新——数据目录不存在也能成功。
+
+    - 先跑纯 --dump-state（不联网、不更新）：目录仍未被创建（U5 懒创建——
+      修复不得引入「一启动就建空目录」的副作用）；
+    - --update-now --dump-state：已更新、数据到快照末月、目录自动创建、
+      online_data.csv / online_meta.json 与快照逐字节一致、无 .tmp 残留、
+      成功时 update_detail 为空（C2）；随后不带 --update-now 重启仍用快照
+      （且无头 dump 不联网）；
+    - 变体（U2）：快照不比本地新 + 目录不存在 → 「数据已是最新（截至 …）」
+      且照常落盘（官方修订通道不因目录缺失而断）。
+    """
+    data, meta = snap_ok()
+    srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data), "meta": (200, meta)}
+    base = tempfile.mkdtemp(prefix="cnus_o18_")
+    d = os.path.join(base, "fresh", "deep")   # 目录连同父级都不存在
+
+    # U5：不联网、不更新的运行之后，不存在的数据目录仍未被创建
+    srv.hits.clear()
+    st_pre = dump([], d, srv.endpoint)
+    lazy_kept = (not os.path.exists(d) and st_pre["months_count"] == 442
+                 and len(srv.hits) == 0)
+
+    st = dump_update(d, srv.endpoint)
+    dir_created = os.path.isdir(d)
+    files = sorted(os.listdir(d)) if dir_created else []
+    disk_data = open(os.path.join(d, "online_data.csv"), "rb").read() \
+        if "online_data.csv" in files else b""
+    disk_meta = open(os.path.join(d, "online_meta.json"), "rb").read() \
+        if "online_meta.json" in files else b""
+    # 重启（不带 --update-now）：仍用已落盘快照；无头 dump 不联网
+    srv.hits.clear()
+    st2 = dump([], d, srv.endpoint)
+    restart_kept = (st2["months_count"] == 443 and st2["online"]["last_month"] == "2026-11"
+                    and abs(st2["table"]["中国利率"][-1] - 3.10) < 1e-9
+                    and len(srv.hits) == 0)
+    ok = (lazy_kept
+          and st["months_count"] == 443 and st["last_data_month"] == "2026-11"
+          and st["online"]["status_kind"] == "updated"
+          and st["update_status_color"] == "normal"
+          and dir_created
+          and files == ["online_data.csv", "online_meta.json"]    # 无 .tmp、无多余文件
+          and disk_data == data and disk_meta == meta
+          and st.get("update_detail") == ""                        # 成功时详情为空（C2）
+          and restart_kept)
+    rep["fresh_dir_update"] = {
+        "data_dir": d, "lazy_dir_not_created_after_headless_dump": lazy_kept,
+        "status": st["online"]["status"], "months": st["months_count"],
+        "dir_created": dir_created, "files": files,
+        "disk_bytes_equal_snapshot": disk_data == data and disk_meta == meta,
+        "update_detail_empty_on_success": st.get("update_detail") == "",
+        "restart_persisted_no_network": restart_kept, "PASS": ok,
+    }
+    shutil.rmtree(base, ignore_errors=True)
+
+    # 变体（U2）：快照不比本地新 + 目录不存在 → 「数据已是最新（截至 …）」且落盘
+    data2, meta2 = snap_builtin_asis()
+    srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data2), "meta": (200, meta2)}
+    base2 = tempfile.mkdtemp(prefix="cnus_o18v_")
+    d2 = os.path.join(base2, "uptodate", "deep")
+    st3 = dump_update(d2, srv.endpoint)
+    written = (os.path.isdir(d2)
+               and open(os.path.join(d2, "online_data.csv"), "rb").read() == data2)
+    ok_v = (st3["online"]["status_kind"] == "uptodate"
+            and "数据已是最新" in st3["online"]["status"]
+            and "截至" in st3["online"]["status"]
+            and st3["months_count"] == 442
+            and written)
+    rep["fresh_dir_update"]["uptodate_variant"] = {
+        "data_dir": d2, "status": st3["online"]["status"], "months": st3["months_count"],
+        "dir_created": os.path.isdir(d2), "snapshot_written": written, "PASS": ok_v,
+    }
+    shutil.rmtree(base2, ignore_errors=True)
+    return ok and ok_v
+
+
+def step_unwritable_dir(rep, srv):
+    """O19（§8 C2/U4）：仍写不进去时提示可定位。
+
+    --data-dir 用「已存在文件的子路径」（目录建不出来）。断言：update_status
+    含「更新失败」「没能写入本机的数据文件夹」「已保留现有数据」（新文案；
+    异常类型以实测为准，断言不绑定类型名）；update_detail 与状态行悬停提示
+    （update_tooltip）都含数据目录完整路径；数据保持内置；无落盘、无 .tmp。"""
+    data, meta = snap_ok()
+    srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data), "meta": (200, meta)}
+    base = tempfile.mkdtemp(prefix="cnus_o19_")
+    blocker = os.path.join(base, "blocker")   # 已存在的普通文件
+    with open(blocker, "wb") as f:
+        f.write(b"x")
+    d = blocker + "\\sub"                     # 文件的子路径 → 目录建不出来
+    before = sorted(os.listdir(base))
+    st = dump_update(d, srv.endpoint)
+    after = sorted(os.listdir(base))
+    detail = st.get("update_detail") or ""
+    tip = st.get("update_tooltip") or ""
+    ok = (st["months_count"] == 442 and ref_points(st) == BUILTIN_POINTS
+          and st["online"]["status_kind"] == "error"
+          and st["update_status_color"] == "warn"
+          and "更新失败" in st["update_status"]
+          and "没能写入本机的数据文件夹" in st["update_status"]
+          and "已保留现有数据" in st["update_status"]
+          and d in detail                     # 详情含数据目录完整路径（--dump-state ②）
+          and tip == detail and d in tip      # 悬停状态行同见（①），同源同文
+          and not os.path.isdir(d)
+          and after == before)                 # 无落盘、无 .tmp（目录树无任何新文件）
+    rep["unwritable_dir"] = {
+        "data_dir": d, "status": st["online"]["status"],
+        "update_status": st["update_status"],
+        "update_detail": detail, "update_tooltip": tip,
+        "months": st["months_count"], "status_color": st["update_status_color"],
+        "base_contents": after, "PASS": ok,
+    }
+    shutil.rmtree(base, ignore_errors=True)
+    return ok
+
+
 def month_add(ym, n):
     """年月字符串加减 n 个月（与 exe_selftest 同一写法）。"""
     y, m = int(ym[:4]), int(ym[5:7])
@@ -1001,6 +1127,8 @@ def main() -> int:
         results.append(("ui_state", step_ui_state(rep["steps"], srv)))
         results.append(("reset_semantics", step_reset_semantics(rep["steps"], srv)))
         results.append(("local_corrupt", step_local_corrupt(rep["steps"], srv)))
+        results.append(("fresh_dir_update", step_fresh_dir_update(rep["steps"], srv)))
+        results.append(("unwritable_dir", step_unwritable_dir(rep["steps"], srv)))
         results.append(("screenshots", step_screenshots(rep["steps"], srv)))
         results.append(("real_smoke", step_real_smoke(rep["steps"])))
     finally:
