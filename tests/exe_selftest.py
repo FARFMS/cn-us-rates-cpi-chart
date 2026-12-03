@@ -18,6 +18,11 @@
     E1-9 5 张截图（scratch/exe/v1/）：PNG 尺寸、四色曲线像素计数、隐藏色≈0、
          UI 矩形几何断言（本会话无法用视觉工具看图，采用几何+像素自检，如实登记）
     E1-10 既有三段自测 tests/run_all.py 重跑 + 工作簿 sha256 前后不变
+    E1-11（收尾修订）「自定义起/止」默认值跟随当前生效数据：止=数据最后一个月、
+         起=止往前 119 个月（与「近10年」预设同口径）；在内置数据 / 在线快照
+         （预置合法落盘文件，不联网）/ 添加数据 / 恢复内置数据 之后都成立；
+         补录越过 MaxDate（2099-12）的月份时默认值夹回界内（不抛
+         ArgumentOutOfRangeException）；--from/--to 已指定的一侧不被数据刷新重置
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -368,6 +373,119 @@ def step_windows(rep, exp, exp_months):
     return ok
 
 
+def _plant_online_snapshot(d, extra_row):
+    """往数据目录预置一份合法的联网快照（online_data.csv + online_meta.json）。
+    只为离线验证「快照到达后默认起止跟随」（无 --update-now → 无头 dump 不联网），
+    与 exe 的落盘/校验契约（SnapshotCsv/OnlineMeta）逐项对齐。"""
+    lines = open(os.path.join(PROJ, "data", "merged", "builtin.csv"), "rb") \
+        .read().decode("utf-8").rstrip("\n").split("\n")
+    lines.append(extra_row)
+    data = ("\n".join(lines) + "\n").encode("utf-8")
+    meta = json.dumps({
+        "schema": 1,
+        "generated_at": "2026-12-01T10:17:03Z",
+        "source_commit": "d" * 40,
+        "rows": len(lines) - 1,
+        "last_month": lines[-1].split(",")[0],
+        "data_sha256": hashlib.sha256(data).hexdigest(),
+        "fetch": {"cn_ok": True, "us_ok": True},
+        "notes": [],
+    }, ensure_ascii=False, indent=2).encode("utf-8")
+    with open(os.path.join(d, "online_data.csv"), "wb") as f:
+        f.write(data)
+    with open(os.path.join(d, "online_meta.json"), "wb") as f:
+        f.write(meta)
+
+
+def step_custom_defaults(rep, exp, exp_months):
+    """E1-11（收尾修订）：「自定义起/止」默认值跟随当前生效数据（经 --view custom
+    不带 --from/--to 观察，窗口文字即默认起止）；MinDate<=Value<=MaxDate 由每步
+    dump 成功（rc 0）保证——DateTimePicker 赋越界值会抛异常、退出码非 0。"""
+    last_data = None
+    for i in range(len(exp_months) - 1, -1, -1):
+        if any(exp[k][i] is not None for k in SERIES_KEYS):
+            last_data = exp_months[i]
+            break
+
+    def default_window(last_ym):
+        return "%s ~ %s" % (month_add(last_ym, -119), last_ym)
+
+    per = {}
+    ok = True
+
+    # 1) 内置数据：默认 = 末月-119 ~ 末月（与「近10年」预设同口径的十年窗口）
+    d = mkdata()
+    st = dump(["--view", "custom"], d)
+    want = default_window(last_data)
+    per["builtin"] = {"expected": want, "actual": st["window_text"]}
+    ok = ok and st["window_text"] == want and st["view"] == "custom"
+    shutil.rmtree(d, ignore_errors=True)
+
+    # 2) 添加数据（末月前进）：默认止跟随到新末月
+    d = mkdata()
+    st = dump(["--add", "2026-12;3.2;;;", "--view", "custom"], d)
+    want = default_window("2026-12")
+    per["after_add"] = {"expected": want, "actual": st["window_text"]}
+    ok = ok and st["window_text"] == want
+    shutil.rmtree(d, ignore_errors=True)
+
+    # 3) 在线快照到达（预置合法落盘文件，不联网）：默认止跟随到快照末月
+    d = mkdata()
+    _plant_online_snapshot(d, "2026-11,3.10,0.9,3.88,2.9")
+    st = dump(["--view", "custom"], d)
+    want = default_window("2026-11")
+    per["after_online_snapshot"] = {"expected": want, "actual": st["window_text"],
+                                    "months": st["months_count"], "network": "none"}
+    ok = ok and st["window_text"] == want and st["months_count"] == 443
+
+    # 4) 同目录再补录（快照之上）：默认止跟随到补录月
+    st = dump(["--add", "2026-12;3.2;;;", "--view", "custom"], d)
+    want = default_window("2026-12")
+    per["snapshot_plus_add"] = {"expected": want, "actual": st["window_text"]}
+    ok = ok and st["window_text"] == want
+
+    # 5) 恢复内置数据（--reset-user-data：删快照 + 清补录）：默认回到内置口径
+    st = dump(["--reset-user-data", "--view", "custom"], d)
+    want = default_window(last_data)
+    per["after_reset"] = {"expected": want, "actual": st["window_text"],
+                          "months": st["months_count"]}
+    ok = ok and st["window_text"] == want and st["months_count"] == 442
+    shutil.rmtree(d, ignore_errors=True)
+
+    # 6) 界外月份（手写补录 2099-01..2100-06，后 6 个月越过 MaxDate 2099-12）：
+    #    默认止被夹回 2099-12（若未夹回，窗口会含 2100-06）；rc 0 即未抛异常
+    d = mkdata()
+    rows = ["month,cn_rate,cn_cpi,us_ff,us_cpi"]
+    y, m = 2099, 1
+    for _i in range(18):
+        rows.append("%04d-%02d,1.0,,," % (y, m))
+        m += 1
+        if m > 12:
+            y, m = y + 1, 1
+    with open(os.path.join(d, "user_data.csv"), "wb") as f:
+        f.write(("\r\n".join(rows) + "\r\n").encode("utf-8"))
+    st = dump(["--view", "custom"], d)
+    per["beyond_maxdate_clamped"] = {"expected": "2099-01 ~ 2099-12",
+                                     "actual": st["window_text"]}
+    ok = ok and st["window_text"] == "2099-01 ~ 2099-12"
+    shutil.rmtree(d, ignore_errors=True)
+
+    # 7) 用户已指定（--from/--to）且数据变化：不被默认值重置
+    d = mkdata()
+    st = dump(["--add", "2026-12;3.2;;;", "--view", "custom",
+               "--from", "2020-03", "--to", "2024-07"], d)
+    per["user_specified_not_reset"] = {"expected": "2020-03 ~ 2024-07",
+                                       "actual": st["window_text"]}
+    ok = ok and st["window_text"] == "2020-03 ~ 2024-07"
+    shutil.rmtree(d, ignore_errors=True)
+
+    rep["custom_defaults"] = {
+        "rule": "止=当前数据末月；起=止-119 个月（近10年同口径）；夹在 1990-01~2099-12；已设定侧不重置",
+        "last_data_month": last_data, "cases": per, "PASS": ok,
+    }
+    return ok
+
+
 def step_assemblies(rep):
     cmd = ("[Reflection.Assembly]::ReflectionOnlyLoadFrom('%s')."
            "GetReferencedAssemblies() | ForEach-Object { $_.Name }" % EXE.replace("'", "''"))
@@ -603,6 +721,7 @@ def main() -> int:
     results.append(("add_delete", step_add_delete(rep["steps"])))
     results.append(("hidden", step_hidden(rep["steps"])))
     results.append(("windows", step_windows(rep["steps"], exp, exp_months)))
+    results.append(("custom_defaults", step_custom_defaults(rep["steps"], exp, exp_months)))
     results.append(("assemblies", step_assemblies(rep["steps"])))
     results.append(("no_pollution", step_no_pollution(rep["steps"])))
     results.append(("rebuild", step_rebuild(rep["steps"])))

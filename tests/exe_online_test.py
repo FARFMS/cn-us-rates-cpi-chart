@@ -18,8 +18,9 @@
     O5  快照不比本地新 → “已是最新”（正常态措辞），数据不变（快照仍落盘：官方修订通道）
     O6  快照可用但 meta.fetch.us_ok=false → 数据照常使用，状态写明
         “美国数据源（FRED/BLS）当时未取到，沿用既有数据”（f 类）
-    O7  真实联网冒烟（不带 --test-endpoint）：快照仓库当前为空 → 优雅失败，
-        继续显示内置数据（快照由控制器首次发布后，还需再跑一次真实成功路径）
+    O7  真实联网冒烟（不带 --test-endpoint，I-2 双态断言，跨“快照发布边界”可复跑）：
+        快照已发布 → 成功合并（updated/uptodate）且落盘自洽、重启仍在；未发布/失败
+        → 优雅失败，继续显示内置数据、无落盘
     O8  build_snapshot.py：--check 通过；data.csv 与 data/merged/builtin.csv 逐字节一致；
         meta.json 键序固定；notes 覆盖已知数据缺口
     O9  --test-endpoint 钩子只接受 127.0.0.1（其他主机 → 退出码 2）；
@@ -35,8 +36,9 @@
     O15（独审建议 d）预设生效时「自定义起/止」灰显，仅「自定义」可用
     O16（独审 M-4）慢滴流：单次读不超时、整体预算 45s 在流读取中途掐断
     截图（scratch/exe/v2/）：更新成功态（本地模拟，注明模拟）/ 已是最新态（模拟）/
-    更新失败态（真实联网：快照仓库为空）；像素断言：强调按钮（独审 b）与
-    失败态警示色状态行（独审 c）
+    真实联网态（按快照仓库发布状态与实际结果命名：07_更新成功_真实已发布、
+    07_已是最新_真实已发布、07_更新失败_真实未发布）；像素断言：强调按钮（独审 b）
+    与失败态警示色状态行（独审 c）
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%）。
 
@@ -360,7 +362,13 @@ def step_bad_content(rep, srv):
     y, m = last_y, last_m + 1                   # 好快照末月的下一月，保证严格递增且连续
     if m > 12:
         y, m = y + 1, 1
-    limit = (today.year * 12 + today.month) + 3   # 超过“当前月 + 2”容差 1 个月，必然越界
+    # 余量取 +4（原 +3，独审 Minor）：exe 侧容差是“当前月 + 2”（SnapshotCsv.
+    # FutureMonthTolerance），而本行的 today 在测试进程里取——若两次取“今天”恰好跨过
+    # 月界（秒级窗口，约 1e-7 概率），exe 的容差上限会比构造时高 1 个月，+3 构造出的
+    # 末月恰好不越界，快照会被误收、本用例偶发失败。+4 保证即使 exe 的“当前月”晚
+    # 1 个月，末月仍严格超过容差上限，同一拒绝分支（未来月）稳定触发；断言本身
+    # （分类、文案、数据不变、不落盘）不变，只是构造的未来月尾巴多 1 个月。
+    limit = (today.year * 12 + today.month) + 4   # 超过“当前月 + 2”容差至少 1 个月，必越界
     fut = []
     while y * 12 + m <= limit:
         fut.append("%04d-%02d,3.0,1.0,3.0,2.0" % (y, m))
@@ -789,10 +797,17 @@ def step_real_smoke(rep):
             "status_kind": kind, "status": st["online"]["status"] if st else p.stderr.decode("utf-8", "replace")[-300:],
             "months": st["months_count"] if st else None,
             "online_files_written": not untouched(d), "PASS": ok,
-            "note": "快照仓库当前为空 → 优雅失败；发布后本步自动转为成功态断言（I-2 双态）",
+            "note": "未发布/失败 → 优雅失败；快照发布后本步自动转为成功态断言（I-2 双态）",
         }
-    # 失败态截图（真实联网）+ 警示色像素断言（独审 c：失败态状态行用 #B45309）
-    shot = os.path.join(SHOTS, "07_更新失败_真实空仓库.png")
+    # 真实联网截图：按实际状态命名（原固定名 07_更新失败_真实空仓库.png 只在快照仓库
+    # 未发布时名实相符；快照已发布后本步实际是成功更新，沿用「更新失败」名不副实）。
+    # 已发布态按结果分「更新成功 / 已是最新」，未发布/失败态保持「更新失败」语义。
+    if kind == "updated":
+        shot = os.path.join(SHOTS, "07_更新成功_真实已发布.png")
+    elif kind == "uptodate":
+        shot = os.path.join(SHOTS, "07_已是最新_真实已发布.png")
+    else:
+        shot = os.path.join(SHOTS, "07_更新失败_真实未发布.png")
     os.makedirs(SHOTS, exist_ok=True)
     d2 = mkdata()
     p2 = run_exe(["--update-now", "--screenshot", shot], d2, None, timeout=120)

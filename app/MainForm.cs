@@ -39,6 +39,9 @@ namespace CnUs
         private int _intendedHover = -1;   // --hover 指定的悬停（无头渲染用）
         private bool _updating;            // 联网更新进行中（防重入）
         private bool _updateStatusWarn;    // 状态行是否用警示色（独审建议 c）
+        private bool _customFromTouched;   // 「自定义起」已被设定（用户手动改或 --from）——同步默认值时不再动它
+        private bool _customToTouched;     // 同上（「自定义止」）
+        private bool _customSyncing;       // 程序同步默认值期间置 true：ValueChanged 据此区分「用户手动改」
 
         /// <summary>启动时是否后台自动检查更新（B2）。无头模式（--dump-state /
         /// --screenshot）不置 true——离线自测不联网、截图不受网络抖动影响。</summary>
@@ -218,9 +221,12 @@ namespace CnUs
             _dtpFrom.Font = Theme.Font(10f);
             _dtpFrom.MinDate = new DateTime(1990, 1, 1);
             _dtpFrom.MaxDate = new DateTime(2099, 12, 1);
-            _dtpFrom.Value = new DateTime(2018, 1, 1);
             _dtpFrom.Enabled = false;   // 同上
-            _dtpFrom.ValueChanged += delegate { if (IsCustom) RefreshWindow(); };
+            _dtpFrom.ValueChanged += delegate
+            {
+                if (!_customSyncing) _customFromTouched = true;   // 用户手动改（程序同步默认值不算）
+                if (IsCustom) RefreshWindow();
+            };
 
             _lblTo = new Label();
             _lblTo.Text = "自定义止";
@@ -236,9 +242,16 @@ namespace CnUs
             _dtpTo.Font = Theme.Font(10f);
             _dtpTo.MinDate = new DateTime(1990, 1, 1);
             _dtpTo.MaxDate = new DateTime(2099, 12, 1);
-            _dtpTo.Value = new DateTime(2026, 10, 1);
             _dtpTo.Enabled = false;     // 同上
-            _dtpTo.ValueChanged += delegate { if (IsCustom) RefreshWindow(); };
+            _dtpTo.ValueChanged += delegate
+            {
+                if (!_customSyncing) _customToTouched = true;     // 用户手动改（程序同步默认值不算）
+                if (IsCustom) RefreshWindow();
+            };
+            // 默认起止初值跟随当前数据（原写死 2018-01 / 2026-10，收尾修订）：此刻
+            // SelectedItem 尚未设置（非「自定义」），ValueChanged 不会触发 RefreshWindow
+            // （_chart 也未创建），只落默认值；此后每次 RefreshAll 都会再跟随数据同步。
+            SyncCustomDefaults();
 
             _lblWindow = new Label();
             _lblWindow.Text = "当前窗口";
@@ -361,6 +374,34 @@ namespace CnUs
             _lblTo.Enabled = custom;
         }
 
+        // 自定义起止默认值的上下界（与两个 DateTimePicker 的 MinDate/MaxDate 取值一致）
+        private static readonly int CustomMinKey = MonthUtil.Key(1990, 1);
+        private static readonly int CustomMaxKey = MonthUtil.Key(2099, 12);
+
+        /// <summary>「自定义起/止」默认值跟随当前生效数据（收尾修订：原写死 2018-01 /
+        /// 2026-10，在线数据前进后会一直落后）：止 = 当前数据的最后一个月（
+        /// DataStore.LastDataKey，与副标题/各预设同口径）；起 = 止往前 119 个月，即与
+        /// 「近10年」预设同口径的十年窗口——默认自定义视图即近 10 年，且随数据前移。
+        /// 两侧都夹在 MinDate/MaxDate（1990-01 ~ 2099-12）之间：即使补录了界外月份
+        /// （如手写 user_data.csv 出现 2100-01），赋值也不会抛 ArgumentOutOfRangeException。
+        /// 已被设定过的一侧（用户手动改、或 --from/--to 显式给出）不再改动——数据
+        /// 更新不应重置用户的选择。</summary>
+        private void SyncCustomDefaults()
+        {
+            int last = _store.LastDataKey;
+            int toKey = Math.Max(CustomMinKey, Math.Min(last, CustomMaxKey));
+            int fromKey = Math.Max(CustomMinKey, Math.Min(toKey - 119, CustomMaxKey));
+            _customSyncing = true;
+            try
+            {
+                if (!_customFromTouched)
+                    _dtpFrom.Value = new DateTime(MonthUtil.Year(fromKey), MonthUtil.Month(fromKey), 1);
+                if (!_customToTouched)
+                    _dtpTo.Value = new DateTime(MonthUtil.Year(toKey), MonthUtil.Month(toKey), 1);
+            }
+            finally { _customSyncing = false; }
+        }
+
         private void LayoutAll()
         {
             int W = ClientSize.Width;
@@ -447,6 +488,7 @@ namespace CnUs
                 "月度 · {0} 至 {1} · 添加数据后曲线自动延伸",
                 MonthUtil.Text(_store.FirstKey), MonthUtil.Text(_store.LastDataKey));
             _dtpTo.MaxDate = new DateTime(2099, 12, 1);
+            SyncCustomDefaults();   // 数据变化后默认起止跟随（已被设定过的一侧不动）
             RefreshWindow();
         }
 

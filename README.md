@@ -36,17 +36,32 @@
 
 ## 更新机制（程序只访问两个主机）
 
-程序本身不直连任何发布机构。本仓库（私有）的 GitHub Actions 定时任务
-**每 4 小时**跑一次取数脚本，比对后把数据快照（data.csv + meta.json + README）
-推送到**公开**快照仓库 `FARFMS/cn-us-rates-cpi-data`（只有数据与来源说明，
-无代码无凭据）。exe 联网更新时只访问：
+程序本身不直连任何发布机构。本仓库（私有）的 GitHub Actions 工作流 update-snapshot
+跑取数脚本，比对后把数据快照（data.csv + meta.json + README）推送到**公开**快照仓库
+`FARFMS/cn-us-rates-cpi-data`（只有数据与来源说明，无代码无凭据）。exe 联网更新时只访问：
 
 - `api.github.com`（查快照仓库最新提交号；失败时退回按分支名取）
 - `cdn.jsdelivr.net`（按提交号取快照——立即生效、响应带 immutable 缓存头）
 
-“实时”即官方发布后最迟约 4 小时进入快照，打开程序即最新。下载的快照经
-逐项校验（表头、逐月连续、数值、sha256、不早于当前数据）后存在用户数据目录
-`%LOCALAPPDATA%\中美利率与CPI四曲线`（`online_data.csv` / `online_meta.json`），
+工作流的触发有两套，任一生效即可：
+
+- **GitHub 原生定时**（计划 `17 */4 * * *`）：实测在本仓库从未触发——工作流
+  2026-12-01 上线到 2026-12-03，连同 2026-12-02 放置的每 5 分钟一次的对照探针在内，
+  约 80 个计划点没有任何运行记录；同一时段手动触发（Run workflow）和推送触发
+  一直正常。
+- **服务器端定时**（因此另设）：腾讯云服务器（Ubuntu，时区 Asia/Shanghai）上
+  cron `47 3,7,11,15,19,23 * * *`，即北京时间每日 03:47 / 07:47 / 11:47 / 15:47 /
+  19:47 / 23:47。脚本先查 update-snapshot 最近是否已有成功运行（3.5 小时内）或
+  刚创建的运行（30 分钟内，含排队/进行中），有则跳过，否则调用 workflow_dispatch
+  触发一次。调用用一枚细粒度令牌：仅对本仓库、仅 Actions 读写权限，只存在服务器
+  `~/cnus-dispatch/dispatch_token`（权限 600）；本机、仓库和 exe 里都没有。
+
+所以“实时”的如实说法是：官方发布后通常 4–5 小时内进入快照，以 Actions 实际运行为
+准，不承诺准点。发现快照长时间没更新：到仓库 Actions → update-snapshot →
+Run workflow 手动触发一次即可。
+
+下载的快照经逐项校验（表头、逐月连续、数值、sha256、不早于当前数据）后存在用户数据
+目录 `%LOCALAPPDATA%\中美利率与CPI四曲线`（`online_data.csv` / `online_meta.json`），
 坏快照一律拒绝并保留现有数据。
 
 ### 状态行各类结果的含义
@@ -71,8 +86,8 @@
 # 重建 exe（一条命令，Windows 自带 csc，零第三方依赖）
 uv run --with openpyxl --with pywin32 python scripts/build_exe.py
 
-# exe 离线自测（11 步：内置数据逐值、补录、显隐、窗口、程序集、无污染、
-# 一条命令重建等价、截图像素、几何、三段回归）
+# exe 离线自测（12 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
+# 程序集、无污染、一条命令重建等价、截图像素、几何、三段回归）
 uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
 
 # exe 联网自测（16 步：127.0.0.1 模拟服务覆盖成功/退回/坏数据/超时/预算/
@@ -81,6 +96,9 @@ uv run --with openpyxl --with pywin32 python tests/exe_online_test.py
 
 # 生成快照三件套（Actions 同一脚本；--check 只自检不写文件）
 python scripts/build_snapshot.py --check
+
+# 服务器端定时触发脚本的离线自测（纯标准库，不联网）
+python ops/test_trigger_snapshot.py
 ```
 
 ## Excel 工作簿版本（并存交付物）
@@ -105,7 +123,8 @@ scripts/build_exe.py           一条命令重建 exe
 scripts/build_workbook.py      一条命令重建工作簿
 scripts/build_snapshot.py      生成快照三件套（data.csv / meta.json / README.md）
 scripts/fetch_cn_data.py 等    取数脚本（只写 data/raw；Actions 与本地共用）
-.github/workflows/update-snapshot.yml  每 4 小时的快照发布定时任务
+.github/workflows/update-snapshot.yml  快照发布工作流（触发方式见 README「更新机制」）
+ops/trigger_snapshot.py        服务器端定时触发脚本（cron 每 4 小时调用；说明见「更新机制」）
 data/raw/*.csv                 四组月度数据（快照与 exe 内置数据同源同口径）
 data/raw/_download/            取数原始下载留档（可追溯证据）
 tests/exe_selftest.py          exe 离线自测
