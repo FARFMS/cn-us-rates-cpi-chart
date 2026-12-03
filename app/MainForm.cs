@@ -646,6 +646,7 @@ namespace CnUs
                 _lblUpdate.Text = "已恢复内置数据（联网快照已删除；点「更新数据」可重新联网取最新）";
                 _updateStatusWarn = false;
                 _lblUpdate.ForeColor = StatusColor(false);
+                UpdateStatusTip();   // 独审 M-1：DiscardSnapshot 已清 LastErrorDetail，同步刷新悬停，不残留上次「落盘失败」详情
             }
         }
 
