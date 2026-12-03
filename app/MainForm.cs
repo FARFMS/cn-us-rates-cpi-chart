@@ -66,7 +66,7 @@ namespace CnUs
             else _dpi = _realDpi;
             _sc = _dpi / 96f;
 
-            Text = "中美利率与CPI四曲线";
+            Text = "观澜 · 中美利率与 CPI 四曲线";
             Font = Theme.Font(9f);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.White;
@@ -174,7 +174,7 @@ namespace CnUs
         private void CreateControls()
         {
             _lblTitle = new Label();
-            _lblTitle.Text = "中美利率与 CPI 四曲线";
+            _lblTitle.Text = "观澜 · 中美利率与 CPI 四曲线";
             _lblTitle.Font = Theme.FontBold(16f);
             _lblTitle.ForeColor = Theme.InkTitle;
             _lblTitle.AutoSize = true;
@@ -873,7 +873,7 @@ namespace CnUs
         {
             StringBuilder b = new StringBuilder(96 * 1024);
             b.Append("{\n");
-            b.Append("  \"exe\": \"中美利率与CPI四曲线 1.1（第2段·联网更新）\",\n");
+            b.Append("  \"exe\": \"观澜 1.1（第2段·联网更新）\",\n");
             b.Append("  \"dpi\": ").Append(CurrentDpi).Append(",\n");
             b.Append("  \"data_dir\": ").Append(Json.Q(_dataDir)).Append(",\n");
             b.Append("  \"user_rows\": ").Append(_store.UserRowCount).Append(",\n");

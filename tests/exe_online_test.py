@@ -68,7 +68,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.dirname(HERE)
-EXE = os.path.join(PROJ, "dist", "中美利率与CPI四曲线.exe")
+EXE = os.path.join(PROJ, "dist", "观澜.exe")
 SHOTS = os.path.join(PROJ, "scratch", "exe", "v2")
 REPORT = os.path.join(PROJ, "scratch", "exe", "online_selftest_report.json")
 BUILTIN_CSV = os.path.join(PROJ, "data", "merged", "builtin.csv")

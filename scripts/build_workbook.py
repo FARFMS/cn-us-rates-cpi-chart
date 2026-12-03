@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-build_workbook.py — 从 data/raw 的四个 CSV 一条命令重建《中美利率与CPI四曲线.xlsx》。
+build_workbook.py — 从 data/raw 的四个 CSV 一条命令重建《观澜.xlsx》。
 
 用法（项目根目录下）:
     uv run --with openpyxl --with pywin32 python scripts/build_workbook.py
@@ -189,8 +189,8 @@ def build_python_phase(out_path: str, data: dict) -> None:
 
     wb.properties.creator = AUTHOR
     wb.properties.lastModifiedBy = AUTHOR
-    wb.properties.title = "中美利率与CPI四曲线"
-    wb.properties.description = "1990 至今中国利率/中国CPI/美国联邦基金利率/美国CPI 月度四曲线"
+    wb.properties.title = "观澜"
+    wb.properties.description = "观澜 · 1990 至今中国利率/中国CPI/美国联邦基金利率/美国CPI 月度四曲线"
     wb.calculation.fullCalcOnLoad = True
 
     thin = Side(style="thin", color=T["border"])
@@ -314,7 +314,7 @@ def build_python_phase(out_path: str, data: dict) -> None:
     # 标题与副标题
     wsV.merge_cells("B1:I1")
     t = wsV["B1"]
-    t.value = "中美利率与 CPI 四曲线"
+    t.value = "观澜 · 中美利率与 CPI 四曲线"
     t.font = F(18, T["ink_title"], bold=True)
     t.alignment = L
     wsV.merge_cells("B2:I2")
@@ -460,7 +460,7 @@ def build_python_phase(out_path: str, data: dict) -> None:
     )
 
     content: list[tuple[str, str, int]] = [
-        ("h", "中美利率与 CPI 四曲线 · 使用说明", 0),
+        ("h", "观澜 · 中美利率与 CPI 四曲线 · 使用说明", 0),
         ("p", "本工作簿无宏、无外部链接，纯 .xlsx。四条曲线的联动（区间、显隐、自动延伸）全部由公式与定义名称驱动。", 0),
         ("h", "一、口径（摘自 docs/REQUIREMENTS.md A2–A5、A8）", 0),
         ("b", "中国利率：中国人民银行一年期贷款基准利率；2019-08-20 起接续 1 年期 LPR（贷款市场报价利率）。按月取「当月最后一个自然日时生效的值」。", 0),
@@ -686,9 +686,9 @@ def build_com_phase(out_path: str) -> None:
 def main() -> None:
     here = os.path.dirname(os.path.abspath(__file__))
     repo = os.path.dirname(here)
-    ap = argparse.ArgumentParser(description="重建《中美利率与CPI四曲线.xlsx》")
+    ap = argparse.ArgumentParser(description="重建《观澜.xlsx》")
     ap.add_argument("--data-dir", default=os.path.join(repo, "data", "raw"))
-    ap.add_argument("--out", default=os.path.join(repo, "中美利率与CPI四曲线.xlsx"))
+    ap.add_argument("--out", default=os.path.join(repo, "观澜.xlsx"))
     args = ap.parse_args()
 
     out_abs = os.path.abspath(args.out)

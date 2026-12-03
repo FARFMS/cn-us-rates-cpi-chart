@@ -54,7 +54,7 @@ NOTES_HINT = "数据缺口说明由 build_snapshot.py 从数据推导（内部�
 README_TMPL = """# 中美利率与 CPI 数据快照（月度）
 
 本仓库只存放自动更新的数据快照与来源说明，不含代码、账号或密钥。
-供《中美利率与CPI四曲线》程序经 jsDelivr CDN 读取。
+供「观澜」程序（原名《中美利率与CPI四曲线》）经 jsDelivr CDN 读取。
 
 ## data.csv（约 1990-01 起的全量月度历史）
 

@@ -16,7 +16,7 @@ import sys
 import zipfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-DEFAULT = os.path.join(os.path.dirname(HERE), "中美利率与CPI四曲线.xlsx")
+DEFAULT = os.path.join(os.path.dirname(HERE), "观澜.xlsx")
 
 def main() -> int:
     path = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else DEFAULT)

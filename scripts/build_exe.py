@@ -3,7 +3,7 @@
 """build_exe.py — 从 data/ 生成内置数据快照并用 Windows 自带 csc 编译单文件 exe。
 
 用法（在仓库根目录）:
-    python scripts/build_exe.py                # 产物 dist/中美利率与CPI四曲线.exe
+    python scripts/build_exe.py                # 产物 dist/观澜.exe
     python scripts/build_exe.py --out <路径>   # 编译到别的位置（自测用）
 
 步骤:
@@ -78,9 +78,9 @@ def run_csc(csc: str, out_exe: str) -> None:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="构建《中美利率与CPI四曲线》单文件 exe")
+    ap = argparse.ArgumentParser(description="构建《观澜》单文件 exe")
     ap.add_argument("--data-dir", default=os.path.join(PROJ, "data", "raw"))
-    ap.add_argument("--out", default=os.path.join(PROJ, "dist", "中美利率与CPI四曲线.exe"))
+    ap.add_argument("--out", default=os.path.join(PROJ, "dist", "观澜.exe"))
     ap.add_argument("--csc", default=CSC_DEFAULT)
     args = ap.parse_args()
 

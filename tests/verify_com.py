@@ -28,7 +28,7 @@ from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.dirname(HERE)
-DEFAULT_WB = os.path.join(PROJ, "中美利率与CPI四曲线.xlsx")
+DEFAULT_WB = os.path.join(PROJ, "观澜.xlsx")
 
 # 与 docs/DESIGN.md 一致的期望值
 EXPECT = {

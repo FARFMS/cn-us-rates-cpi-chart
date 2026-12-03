@@ -1,6 +1,6 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
-"""exe_selftest.py — E1 exe 自检：dist/中美利率与CPI四曲线.exe 的离线纵切验收
+"""exe_selftest.py — E1 exe 自检：dist/观澜.exe 的离线纵切验收
 （REQUIREMENTS §6 的 B1/B2/B4/B5/S1/S2/S5/S6/S7 可脚本化部分）。
 
 用法（在仓库根目录）:
@@ -26,6 +26,10 @@
          显式 --from/--to 恰等于默认值时也计为已设定（独审 Minor：值未变化不
          触发 ValueChanged，靠 ApplyOptions 直接置 touched；dump-state 暴露
          custom_from_touched / custom_to_touched 供断言）
+    E1-12（改名「观澜」，REQUIREMENTS §7）T1 用户可见名称：dump-state 的 exe 字段、
+         文件属性（产品名称/文件说明/原始文件名，PowerShell 读数）、窗口标题、
+         界面左上标题、命令行用法头都写「观澜」；T3 默认数据目录名保持
+         `中美利率与CPI四曲线` 不变（源码核对）
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -51,8 +55,8 @@ PROJ = os.path.dirname(HERE)
 sys.path.insert(0, os.path.join(PROJ, "scripts"))
 import build_workbook as bw  # noqa: E402  与工作簿同一套数据展开口径
 
-EXE = os.path.join(PROJ, "dist", "中美利率与CPI四曲线.exe")
-WORKBOOK = os.path.join(PROJ, "中美利率与CPI四曲线.xlsx")
+EXE = os.path.join(PROJ, "dist", "观澜.exe")
+WORKBOOK = os.path.join(PROJ, "观澜.xlsx")
 SHOTS = os.path.join(PROJ, "scratch", "exe", "v1")
 PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 SERIES = ["中国利率", "中国CPI同比", "美国联邦基金利率", "美国CPI同比"]
@@ -524,7 +528,7 @@ def step_assemblies(rep):
 
 def step_no_pollution(rep):
     copydir = tempfile.mkdtemp(prefix="cnus_exe_copy_")
-    exe_copy = os.path.join(copydir, "中美利率与CPI四曲线.exe")
+    exe_copy = os.path.join(copydir, "观澜.exe")
     shutil.copy2(EXE, exe_copy)
 
     def snap_files():
@@ -548,7 +552,7 @@ def step_no_pollution(rep):
     mui_after = mui_values()
     new_keys = sorted(set(keys_after) - set(keys_before))
     new_mui = {k: v for k, v in mui_after.items() if k not in mui_before}
-    stem = "中美利率"
+    stem = "观澜"
     relevant = [k for k in new_keys if stem in k or "CnUs" in k]
     relevant += [k for k, v in new_mui.items() if stem in k or stem in v]
     ok = (p.returncode == 0 and files_after == files_before
@@ -593,6 +597,61 @@ def step_rebuild(rep):
         shutil.rmtree(d2, ignore_errors=True)
     rep["rebuild"] = detail | {"PASS": ok}
     shutil.rmtree(tmp, ignore_errors=True)
+    return ok
+
+
+# ---------------------------------------------------------------- 改名「观澜」验收（REQUIREMENTS §7）
+def step_rename(rep):
+    """T1 用户可见名称全部写「观澜」；T3 默认数据目录名保持旧名不变。"""
+    detail = {}
+
+    # T1：dump-state 的 exe 字段（程序名换成「观澜」，版本串原样保留）
+    d = mkdata()
+    st = dump([], d)
+    exe_field = st["exe"]
+    detail["dump_exe_field"] = exe_field
+    ok = exe_field.startswith("观澜 ") and "1.1（第2段·联网更新）" in exe_field
+    shutil.rmtree(d, ignore_errors=True)
+
+    # T1：exe 文件属性（右键→属性→详细信息）读数
+    cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+           "$vi=(Get-Item -LiteralPath '%s').VersionInfo; "
+           "[ordered]@{ProductName=$vi.ProductName;FileDescription=$vi.FileDescription;"
+           "OriginalFilename=$vi.OriginalFilename;InternalName=$vi.InternalName;"
+           "FileVersion=$vi.FileVersion;ProductVersion=$vi.ProductVersion} | ConvertTo-Json"
+           % EXE.replace("'", "''"))
+    p = subprocess.run([PS, "-NoProfile", "-Command", cmd], capture_output=True, timeout=60)
+    vi = {}
+    try:
+        vi = json.loads(p.stdout.decode("utf-8", "replace"))
+    except Exception:
+        vi = {"raw": p.stdout.decode("utf-8", "replace")[-200:],
+              "stderr": p.stderr.decode("utf-8", "replace")[-200:]}
+    if not isinstance(vi, dict):
+        vi = {"raw": str(vi)}
+    detail["version_info"] = vi
+    ok = ok and p.returncode == 0
+    ok = ok and vi.get("ProductName") == "观澜"
+    ok = ok and vi.get("FileDescription") == "观澜 · 中美利率与 CPI 四曲线"
+    ok = ok and vi.get("OriginalFilename") == "观澜.exe"
+
+    # T1：窗口标题、界面左上标题、用法头（源码取值——运行读数见 dump/截图）
+    with open(os.path.join(PROJ, "app", "MainForm.cs"), encoding="utf-8") as f:
+        src_main = f.read()
+    with open(os.path.join(PROJ, "app", "Program.cs"), encoding="utf-8") as f:
+        src_prog = f.read()
+    ok = ok and 'Text = "观澜 · 中美利率与 CPI 四曲线";' in src_main
+    ok = ok and '_lblTitle.Text = "观澜 · 中美利率与 CPI 四曲线";' in src_main
+    ok = ok and '"观澜.exe [选项]' in src_prog
+
+    # T3：默认数据目录名保持旧名（%LOCALAPPDATA%\中美利率与CPI四曲线）
+    ok = ok and '"中美利率与CPI四曲线"' in src_prog
+    ok = ok and "%LOCALAPPDATA%\\\\中美利率与CPI四曲线" in src_prog
+    detail["data_dir_default_kept_old_name"] = (
+        '"中美利率与CPI四曲线"' in src_prog
+        and "%LOCALAPPDATA%\\\\中美利率与CPI四曲线" in src_prog)
+
+    rep["rename"] = detail | {"PASS": ok}
     return ok
 
 
@@ -750,6 +809,7 @@ def main() -> int:
     results.append(("assemblies", step_assemblies(rep["steps"])))
     results.append(("no_pollution", step_no_pollution(rep["steps"])))
     results.append(("rebuild", step_rebuild(rep["steps"])))
+    results.append(("rename", step_rename(rep["steps"])))
 
     shot_ok, st_ref = step_screenshots(rep["steps"])
     results.append(("screenshots", shot_ok))

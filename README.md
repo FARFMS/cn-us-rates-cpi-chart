@@ -1,6 +1,6 @@
-# 中美利率与 CPI 四曲线（exe 单文件程序 + Excel 工作簿）
+# 观澜 · 中美利率与 CPI 四曲线（exe 单文件程序 + Excel 工作簿）
 
-一个**双击即用**的 Windows 小程序 `dist/中美利率与CPI四曲线.exe`：1990-01 至今
+一个**双击即用**的 Windows 小程序「观澜」（`dist/观澜.exe`）：1990-01 至今
 中国利率 / 中国 CPI 同比 / 美国联邦基金利率 / 美国 CPI 同比四组月度数据，以时间为
 横轴画四条曲线。不需要安装 Python、Excel 或任何运行库；不联网也能看图，联网只为
 更新数据。
@@ -9,7 +9,7 @@
 
 ## 怎么用（收件人）
 
-1. **双击 `中美利率与CPI四曲线.exe`**（Windows 10/11，无需管理员授权）。
+1. **双击 `观澜.exe`**（Windows 10/11，无需管理员授权）。
    首屏就是全跨度四曲线 + 四个最新读数卡。
 2. 鼠标悬停曲线看数值；滚轮缩放、拖动平移、双击复位；「预设」下拉切换
    近 1/3/5/10 年、2000 年以来、全部（选「自定义」后起止年月变为可编辑）；
@@ -62,7 +62,8 @@
 Run workflow 手动触发一次即可。
 
 下载的快照经逐项校验（表头、逐月连续、数值、sha256、不早于当前数据）后存在用户数据
-目录 `%LOCALAPPDATA%\中美利率与CPI四曲线`（`online_data.csv` / `online_meta.json`），
+目录 `%LOCALAPPDATA%\中美利率与CPI四曲线`（`online_data.csv` / `online_meta.json`；
+目录名沿用旧名，新旧版共用一份数据，升级不用迁移），
 坏快照一律拒绝并保留现有数据。
 
 ### 状态行各类结果的含义
@@ -104,7 +105,7 @@ python ops/test_trigger_snapshot.py
 
 ## Excel 工作簿版本（并存交付物）
 
-`中美利率与CPI四曲线.xlsx`（无宏无外部链接）仍在仓库根目录：打开即看、
+`观澜.xlsx`（无宏无外部链接）仍在仓库根目录：打开即看、
 末尾追加数据后曲线与「最新读数」自动延伸（「数据」表一行一个月，只填有官方
 新值的列）；`总览!C10` 选区间、第 14 行复选框控显隐。重建与三段自测：
 
@@ -118,7 +119,7 @@ uv run --with openpyxl --with pywin32 --with pillow python tests/run_all.py
 ## 仓库结构（摘要）
 
 ```
-dist/中美利率与CPI四曲线.exe   成品程序（单文件）
+dist/观澜.exe                     成品程序（单文件）
 app/*.cs                       C# 5 / .NET 4.8 源码（零 NuGet；OnlineUpdate.cs 为联网更新）
 scripts/build_exe.py           一条命令重建 exe
 scripts/build_workbook.py      一条命令重建工作簿

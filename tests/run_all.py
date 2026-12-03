@@ -20,7 +20,7 @@ from typing import Any
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROJ = os.path.dirname(HERE)
-DEFAULT_WB = os.path.join(PROJ, "中美利率与CPI四曲线.xlsx")
+DEFAULT_WB = os.path.join(PROJ, "观澜.xlsx")
 
 STAGES = [
     ("structure", [sys.executable, os.path.join(HERE, "verify_structure.py")]),

@@ -40,7 +40,7 @@ def main() -> int:
         else:
             wb_path = args[i]
             i += 1
-    wb_path = os.path.abspath(wb_path or os.path.join(PROJ, "中美利率与CPI四曲线.xlsx"))
+    wb_path = os.path.abspath(wb_path or os.path.join(PROJ, "观澜.xlsx"))
 
     exp = bw.load_all(data_dir)  # 从 CSV 重建期望表
     months: list[dt.date] = exp["months"]

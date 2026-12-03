@@ -42,7 +42,7 @@ namespace CnUs
 
         public static string Usage()
         {
-            return "中美利率与CPI四曲线.exe [选项]\n" +
+            return "观澜.exe [选项]\n" +
                 "  --screenshot <png路径>            渲染主窗口并存为 PNG（不进入交互）\n" +
                 "  --view <all|10y|5y|3y|1y|2000|custom>  初始区间预设\n" +
                 "  --from <YYYY-MM>  --to <YYYY-MM>  自定义起止（接受 YYYY-MM-DD，按月对齐）\n" +
