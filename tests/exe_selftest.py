@@ -611,6 +611,14 @@ def step_rename(rep):
     exe_field = st["exe"]
     detail["dump_exe_field"] = exe_field
     ok = exe_field.startswith("观澜 ") and "1.1（第2段·联网更新）" in exe_field
+
+    # 独审（测试覆盖缺口2）：窗口/界面标题从已构建 exe 运行时读回——
+    # window_text 是区间串（如「近5年」）不是窗体 Text，dist 与源码脱节时
+    # 只有源码文本断言会漏检。字段缺失（旧 exe）时同样转红。
+    detail["dump_form_title"] = st.get("form_title")
+    detail["dump_ui_title"] = st.get("ui_title")
+    ok = ok and st.get("form_title") == "观澜 · 中美利率与 CPI 四曲线"
+    ok = ok and st.get("ui_title") == "观澜 · 中美利率与 CPI 四曲线"
     shutil.rmtree(d, ignore_errors=True)
 
     # T1：exe 文件属性（右键→属性→详细信息）读数
@@ -643,6 +651,19 @@ def step_rename(rep):
     ok = ok and 'Text = "观澜 · 中美利率与 CPI 四曲线";' in src_main
     ok = ok and '_lblTitle.Text = "观澜 · 中美利率与 CPI 四曲线";' in src_main
     ok = ok and '"观澜.exe [选项]' in src_prog
+
+    # 独审（测试覆盖缺口2c）：用法头从已构建 exe 运行时读回——未知参数触发
+    # UsageException → stderr 输出用法全文、退出码 2（参数解析先于数据目录/窗口，
+    # 不触碰 %LOCALAPPDATA%）。Console.Error 未设 UTF-8，重定向时按系统代码页写，
+    # 须按 GBK 解码。
+    p_usage = run(["--__no_such_option__"])
+    err_gbk = p_usage.stderr.decode("gbk", "replace")
+    detail["usage_head_runtime"] = {
+        "rc": p_usage.returncode,
+        "has_usage_head": "观澜.exe [选项]" in err_gbk,
+        "stderr_first_line": err_gbk.splitlines()[0] if err_gbk else "",
+    }
+    ok = ok and p_usage.returncode == 2 and "观澜.exe [选项]" in err_gbk
 
     # T3：默认数据目录名保持旧名（%LOCALAPPDATA%\中美利率与CPI四曲线）
     ok = ok and '"中美利率与CPI四曲线"' in src_prog

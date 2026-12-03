@@ -874,6 +874,11 @@ namespace CnUs
             StringBuilder b = new StringBuilder(96 * 1024);
             b.Append("{\n");
             b.Append("  \"exe\": \"观澜 1.1（第2段·联网更新）\",\n");
+            // 独审（测试覆盖缺口2）：窗体标题/界面标题的运行时读数——window_text 是区间串
+            // （如「近5年」），不是窗体 Text；dist 与源码脱节时源码文本断言抓不到。
+            // 纯新增调试输出字段，不改界面行为/数据格式/版本号。
+            b.Append("  \"form_title\": ").Append(Json.Q(Text)).Append(",\n");
+            b.Append("  \"ui_title\": ").Append(Json.Q(_lblTitle.Text)).Append(",\n");
             b.Append("  \"dpi\": ").Append(CurrentDpi).Append(",\n");
             b.Append("  \"data_dir\": ").Append(Json.Q(_dataDir)).Append(",\n");
             b.Append("  \"user_rows\": ").Append(_store.UserRowCount).Append(",\n");

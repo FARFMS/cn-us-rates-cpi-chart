@@ -37,6 +37,10 @@ def main() -> int:
         checks["has_form_controls"] = any("ctrlProps" in n or "vmlDrawing" in n for n in names)
         workbook_xml = z.read("xl/workbook.xml").decode("utf-8", "ignore")
         checks["no_externalReferences"] = "externalReference" not in workbook_xml
+        # 独审（测试覆盖缺口1）：文件属性标题写「观澜」（REQUIREMENTS §7 T2）。
+        # 标题回退旧名时这里变 False，测试转红。
+        core_xml = z.read("docProps/core.xml").decode("utf-8", "ignore")
+        checks["doc_title"] = "<dc:title>观澜</dc:title>" in core_xml
         # 定义名称存在性（sheet 级名称在 workbook.xml 中带 localSheetId）
         for nm in ("chtX", "chtCNRate", "chtCNCPI", "chtUSFF", "chtUSCPI"):
             checks[f"name_{nm}"] = f'name="{nm}"' in workbook_xml
@@ -57,6 +61,10 @@ def main() -> int:
     presets = dvs[0].formula1 if dvs else ""
     checks["总览_DV_presets"] = presets
     checks["数据_C1_comment"] = wsD["C1"].comment is not None
+    # 独审（测试覆盖缺口1）：总览/说明页标题统一写法（REQUIREMENTS §7 T2、7.4）。
+    # 标题回退旧名时这里变 False，测试转红。
+    checks["总览_B1_title"] = wsV["B1"].value == "观澜 · 中美利率与 CPI 四曲线"
+    checks["说明_B1_title"] = wsS["B1"].value == "观澜 · 中美利率与 CPI 四曲线 · 使用说明"
     # 数量级一致性
     checks["数据_rows"] = wsD.max_row - 1
     # 图表在总览
@@ -70,6 +78,7 @@ def main() -> int:
     }
 
     for key in ("no_vbaProject", "no_externalLinks", "no_externalReferences",
+                "doc_title", "总览_B1_title", "说明_B1_title",
                 "sheet_order_ok", "数据_freeze", "计算_hidden", "总览_gridlines_off",
                 "总览_DV_list", "数据_C1_comment"):
         ok = ok and bool(checks.get(key))
