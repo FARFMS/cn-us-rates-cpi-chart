@@ -93,8 +93,9 @@ uv run --with openpyxl --with pywin32 python scripts/build_exe.py
 # build_exe 只读现成 .ico，常规重建不带 Pillow）
 uv run --with pillow python scripts/make_icon.py
 
-# exe 离线自测（15 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
+# exe 离线自测（16 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
 # 程序集、无污染、一条命令重建等价、改名属性、文件属性版本号 1.1.0.0、exe 图标、
+# 窗口图标（form_icon 指纹 = 观澜.ico 整文件，标题栏/任务栏/Alt+Tab §10）、
 # 截图像素、几何、三段回归）
 uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
 

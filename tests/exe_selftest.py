@@ -41,6 +41,15 @@
          另断言非全透明（alpha>0 像素数为正且占比合理）。去掉 /win32icon 的
          构建：①通常仍非空（退回 .exe 关联的默认图标）但②必不一致——
          该步变红，即 §9 V4 的变异断言有效。
+    E1-15（REQUIREMENTS §10 W2）窗口图标（标题栏/任务栏/Alt+Tab）：dump-state
+         的 form_icon.sha16（this.Icon 经 Icon.Save 回写字节的 sha256 前 16 位）
+         == sha256(app/观澜.ico)[:16]、bytes == 文件字节数——流构造的 Icon
+         回写即原始 ICO 全字节，整文件同一性覆盖全部 10 档（含 32/16 档）。
+         不用 Icon.ToBitmap 取像素（.NET 4.8 上全 PNG 帧 ICO 的 ToBitmap 像素
+         错乱、HICON 本身正确），真实窗口 HICON 的逐像素证据另见
+         scratch/exe/window_icon_report.md。去掉 MainForm 的 Icon 赋值的
+         构建：回退 Form.DefaultIcon，指纹必不符——该步变红（§10 W2 变异
+         断言有效）。
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -886,6 +895,43 @@ def step_icon(rep):
     return ok
 
 
+def step_form_icon(rep):
+    """E1-15（REQUIREMENTS §10 W2）：窗体图标（标题栏/任务栏/Alt+Tab）指纹 ==
+    app/观澜.ico。dump-state 的 form_icon.sha16 = this.Icon 经 Icon.Save 回写
+    字节的 sha256 前 16 位——流构造的 Icon 回写即原始 ICO 全部字节（实测
+    bytediff=0），故断言 sha16 == sha256(观澜.ico 文件)[:16]、bytes == 文件
+    字节数（整文件同一性，覆盖全部 10 档含 32/16 档）。size 字段只登记构造
+    选档（本机 125% dpi/PerMonitorV2 下为 40x40，96dpi 机器为 32x32——
+    高 DPI 由系统取合适档，属预期行为，不作断言）。
+    变异（注释掉 MainForm 的 Icon = new Icon(s) 赋值）→ 回退 Form.DefaultIcon
+    → 回写字节/指纹必不同，本步变红（§10 W2 的自动发现回退）。
+    注：不经 Icon.ToBitmap 取像素——.NET 4.8 上全 PNG 帧 ICO 的 ToBitmap
+    像素错乱（实测 1024 点全错、alpha 几乎全满；单帧 PNG ICO 直接抛异常），
+    而 HICON 本身逐像素正确（GetIconInfo+GetDIBits 实测与 ICO 帧全等）。
+    真实窗口 HICON 与 ICO 帧的逐像素比对（WM_GETICON + GetDIBits）见
+    scratch/exe/window_icon_report.md（窗口证据，非本步职责）。"""
+    d = mkdata()
+    st = dump([], d)
+    ico = os.path.normpath(os.path.join(PROJ, "app", "观澜.ico"))
+    with open(ico, "rb") as f:
+        ico_bytes = f.read()
+    want = hashlib.sha256(ico_bytes).hexdigest()[:16]
+    got = st.get("form_icon")
+    detail = {
+        "expected_sha16": want,
+        "expected_bytes": len(ico_bytes),
+        "got": got,
+        "field_missing_is_red_too": not isinstance(got, dict),
+        "note": "form_icon.sha16 == sha256(观澜.ico)[:16]；Icon.Save 回写=原始 ICO 全字节",
+    }
+    ok = (isinstance(got, dict)
+          and got.get("sha16") == want
+          and got.get("bytes") == len(ico_bytes))
+    rep["form_icon"] = detail | {"PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
 # ---------------------------------------------------------------- 几何断言
 def step_geometry(rep, st):
     ub = st["ui_bounds"]
@@ -1043,6 +1089,7 @@ def main() -> int:
     results.append(("rename", step_rename(rep["steps"])))
     results.append(("version", step_version(rep["steps"])))
     results.append(("icon", step_icon(rep["steps"])))
+    results.append(("form_icon", step_form_icon(rep["steps"])))
 
     shot_ok, st_ref = step_screenshots(rep["steps"])
     results.append(("screenshots", shot_ok))

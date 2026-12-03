@@ -67,6 +67,21 @@ namespace CnUs
             _sc = _dpi / 96f;
 
             Text = "观澜 · 中美利率与 CPI 四曲线";
+            // §10 W1：标题栏/任务栏/Alt+Tab 图标。csc /win32icon 只写 exe 文件图标
+            // （资源管理器/文件属性用），Form.Icon 默认是程序集内嵌的默认窗口图标、
+            // 不随它变——故把同一份 app/观澜.ico（构建期 /resource: 编入，资源名
+            // CnUs.AppIcon，见 scripts/build_exe.py；写法参考 DataModel.cs 的内置
+            // CSV 读取）经资源流显式赋给窗体。多尺寸保留，高 DPI 由系统取合适档
+            // （10.3）；资源缺失/数据无效时降级为默认图标、不影响启动（不抛）。
+            try
+            {
+                using (Stream s = System.Reflection.Assembly.GetExecutingAssembly()
+                    .GetManifestResourceStream("CnUs.AppIcon"))
+                {
+                    if (s != null) Icon = new Icon(s);   // 构造即解码，之后不依赖流
+                }
+            }
+            catch { /* 资源缺失或图标数据无效：保持默认图标（Form.DefaultIcon） */ }
             Font = Theme.Font(9f);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Color.White;
@@ -881,6 +896,44 @@ namespace CnUs
             }
         }
 
+        /// <summary>dump-state 的 form_icon 节（§10 W2）：窗体图标 this.Icon 的
+        /// 运行时读回。sha16 = Icon.Save 回写字节的 sha256 前 16 位十六进制——
+        /// 流构造的 Icon 回写即原始 ICO 全部字节，与 app/观澜.ico 逐字节相同；
+        /// size = Icon 标称尺寸（本机 96dpi 下为 32x32）。未赋值/资源缺失回退
+        /// 默认图标时回写字节必不同，tests/exe_selftest.py E1-15 据此发现回退。
+        /// 注意不能用 Icon.ToBitmap 取像素：.NET 4.8 上全 PNG 帧 ICO 的 ToBitmap
+        /// 像素错乱（实测 1024 点全错、alpha 几乎全满），而 HICON 本身逐像素
+        /// 正确（GetIconInfo+GetDIBits 实测全等）——标题栏渲染走 HICON 不受影响，
+        /// 像素级证据由 WM_GETICON+GetDIBits 取证（窗口自测报告）。</summary>
+        private string BuildFormIconJson()
+        {
+            try
+            {
+                StringBuilder b = new StringBuilder(96);
+                b.Append("{\"size\": \"").Append(Icon.Width).Append("x").Append(Icon.Height).Append("\"");
+                using (MemoryStream ms = new MemoryStream())
+                {
+                    Icon.Save(ms);
+                    b.Append(", \"bytes\": ").Append(ms.Length);
+                    byte[] h;
+                    using (System.Security.Cryptography.SHA256 sha =
+                        System.Security.Cryptography.SHA256.Create())
+                    {
+                        h = sha.ComputeHash(ms.ToArray());
+                    }
+                    StringBuilder hx = new StringBuilder(16);
+                    for (int i = 0; i < 8; i++) hx.Append(h[i].ToString("x2"));
+                    b.Append(", \"sha16\": \"").Append(hx).Append("\"");
+                }
+                b.Append("}");
+                return b.ToString();
+            }
+            catch (Exception)
+            {
+                return "{\"size\": null, \"bytes\": 0, \"sha16\": null}";
+            }
+        }
+
         /// <summary>--dump-state 输出（stdout, UTF-8）：供 tests/exe_selftest.py 断言。</summary>
         public string BuildDumpState()
         {
@@ -892,6 +945,8 @@ namespace CnUs
             // 纯新增调试输出字段，不改界面行为/数据格式/版本号。
             b.Append("  \"form_title\": ").Append(Json.Q(Text)).Append(",\n");
             b.Append("  \"ui_title\": ").Append(Json.Q(_lblTitle.Text)).Append(",\n");
+            // §10 W2：窗体图标运行时读回（指纹供 E1-15 断言，见 BuildFormIconJson）
+            b.Append("  \"form_icon\": ").Append(BuildFormIconJson()).Append(",\n");
             b.Append("  \"dpi\": ").Append(CurrentDpi).Append(",\n");
             b.Append("  \"data_dir\": ").Append(Json.Q(_dataDir)).Append(",\n");
             b.Append("  \"user_rows\": ").Append(_store.UserRowCount).Append(",\n");
