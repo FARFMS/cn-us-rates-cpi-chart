@@ -35,6 +35,11 @@
         联网自愈后说明清除
     O15（独审建议 d）预设生效时「自定义起/止」灰显，仅「自定义」可用
     O16（独审 M-4）慢滴流：单次读不超时、整体预算 45s 在流读取中途掐断
+    O17（独审 Minor）显式 --from/--to 恰等于默认值：也计为「已设定」（touched）；
+        WinForms 值未变化不触发 ValueChanged——同 exe_selftest E1-11 的联网侧
+        断言（--update-now 取到末月更靠后的快照后，恰等于新默认值的显式起止
+        仍标 touched；无头路径数据在窗口创建前装配完，同会话「再前进」仅交互
+        模式可遇，touched→不重置 的后半段由 exe_selftest 各用例覆盖）
     截图（scratch/exe/v2/）：更新成功态（本地模拟，注明模拟）/ 已是最新态（模拟）/
     真实联网态（按快照仓库发布状态与实际结果命名：07_更新成功_真实已发布、
     07_已是最新_真实已发布、07_更新失败_真实未发布）；像素断言：强调按钮（独审 b）
@@ -706,8 +711,16 @@ def step_local_corrupt(rep, srv):
     return ok
 
 
+def month_add(ym, n):
+    """年月字符串加减 n 个月（与 exe_selftest 同一写法）。"""
+    y, m = int(ym[:4]), int(ym[5:7])
+    t = y * 12 + (m - 1) + n
+    return "%04d-%02d" % (t // 12, t % 12 + 1)
+
+
 def step_ui_state(rep, srv):
-    """O15（独审建议 d）：预设生效时「自定义起/止」灰显，仅「自定义」可用。"""
+    """O15（独审建议 d）：预设生效时「自定义起/止」灰显，仅「自定义」可用。
+    O17（独审 Minor）：显式 --from/--to 恰等于（更新后的）默认值也计为「已设定」。"""
     d = mkdata()
     st10 = dump(["--view", "10y"], d)
     stc = dump(["--view", "custom", "--from", "2020-03", "--to", "2024-07"], d)
@@ -720,7 +733,31 @@ def step_ui_state(rep, srv):
         "custom_window": stc["window_text"], "PASS": ok,
     }
     shutil.rmtree(d, ignore_errors=True)
-    return ok
+
+    # O17：--update-now 先把数据推进到 2026-11（窗口创建前完成），再以恰等于
+    # 新默认值（2016-12 ~ 2026-11）的显式 --from/--to 启动——修复前 ValueChanged
+    # 不来、touched 为 false（该侧将被同会话内后续数据前进移走），修复后为 true。
+    data, meta = snap_ok()
+    srv.cfg = {"sha": (200, GOOD_SHA), "data": (200, data), "meta": (200, meta)}
+    d2 = mkdata()
+    last = "2026-11"
+    eq_from, eq_to = month_add(last, -119), last
+    st2 = dump(["--view", "custom", "--from", eq_from, "--to", eq_to, "--update-now"],
+               d2, srv.endpoint)
+    ok17 = (st2["months_count"] == 443
+            and st2["online"]["status_kind"] == "updated"
+            and st2["window_text"] == "%s ~ %s" % (eq_from, eq_to)
+            and st2["custom_from_touched"] is True
+            and st2["custom_to_touched"] is True)
+    rep["ui_state"]["explicit_equal_default_touched"] = {
+        "from": eq_from, "to": eq_to, "window": st2["window_text"],
+        "status_kind": st2["online"]["status_kind"],
+        "from_touched": st2["custom_from_touched"],
+        "to_touched": st2["custom_to_touched"], "PASS": ok17,
+    }
+    rep["ui_state"]["PASS"] = ok and ok17
+    shutil.rmtree(d2, ignore_errors=True)
+    return ok and ok17
 
 
 def step_real_smoke(rep):

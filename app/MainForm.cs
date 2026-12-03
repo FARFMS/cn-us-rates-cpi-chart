@@ -570,11 +570,16 @@ namespace CnUs
                 {
                     int k = MonthUtil.KeyOf(o.From);
                     _dtpFrom.Value = new DateTime(MonthUtil.Year(k), MonthUtil.Month(k), 1);
+                    // 独审 Minor：显式 --from 一律直接计为「已设定」，不依赖 ValueChanged
+                    // ——该事件只在值实际变化时触发，恰等于当时默认值时不来，
+                    // 该侧会被同会话内数据刷新后的默认值跟随移走。
+                    _customFromTouched = true;
                 }
                 if (o.To != null)
                 {
                     int k = MonthUtil.KeyOf(o.To);
                     _dtpTo.Value = new DateTime(MonthUtil.Year(k), MonthUtil.Month(k), 1);
+                    _customToTouched = true;   // 同上（显式 --to）
                 }
             }
             _cboPreset.SelectedItem = preset;
@@ -891,6 +896,10 @@ namespace CnUs
             b.Append("  \"update_status\": ").Append(Json.Q(_lblUpdate.Text)).Append(",\n");
             b.Append("  \"update_status_color\": ").Append(_updateStatusWarn ? "\"warn\"" : "\"normal\"").Append(",\n");
             b.Append("  \"custom_range_enabled\": ").Append(_dtpFrom.Enabled ? "true" : "false").Append(",\n");
+            // 独审 Minor：「自定义起/止」已设定标志——显式 --from/--to 恰等于默认值时
+            // ValueChanged 不触发（值未变化），是否置位只能从这里观察（测试断言用）
+            b.Append("  \"custom_from_touched\": ").Append(_customFromTouched ? "true" : "false").Append(",\n");
+            b.Append("  \"custom_to_touched\": ").Append(_customToTouched ? "true" : "false").Append(",\n");
             b.Append("  \"user_data\": ").Append(BuildUserDataJson()).Append(",\n");
             b.Append("  \"update_button\": {\"enabled\": ")
              .Append(_btnUpdate.Enabled ? "true" : "false")

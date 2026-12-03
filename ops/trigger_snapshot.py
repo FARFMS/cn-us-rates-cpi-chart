@@ -7,9 +7,13 @@ GitHub 原生定时（schedule）在该仓库实测从未触发，本脚本是�
 由腾讯云服务器的 cron 每 4 小时调用一次（北京时间 03:47 / 07:47 / 11:47 / 15:47 / 19:47 / 23:47）。
 
 规则（按顺序判断）：
-  1. update-snapshot 最近 3.5 小时内已有成功运行 → 跳过（原生定时或上一班触发已完成）；
-  2. 有正在排队或运行的运行 → 跳过（避免并发重复）；
-  3. 最近 30 分钟内有新建的运行（例如刚失败）→ 跳过（再触发也是同样结果）；
+  1. update-snapshot 最近 3.5 小时内已有成功运行 → 跳过（原生定时或上一班触发
+     已完成；判龄取该运行 created_at 与 updated_at 中较新者——3.6 小时前创建、
+     几分钟前才成功完成的运行也计入，避免再触发一次冗余 dispatch）；
+  2. 有正在排队或运行的运行 → 跳过（避免并发重复；纯状态判断，不涉时间）；
+  3. 最近 30 分钟内新建了任何运行（例如刚失败）→ 跳过（再触发也是同样结果；
+     「新建」即创建时刻，只看 created_at——本工作流单次 20 分钟封顶，刚结束的
+     运行其创建必已落在 30 分钟窗口内，改看较晚时间只会无谓扩大跳过面）；
   4. 否则调用 workflow_dispatch 触发一次。
 
 令牌：GitHub 细粒度令牌，仅对代码仓库、仅 Actions 读写权限；
@@ -140,13 +144,30 @@ def finish(check_only, code, text):
     return code
 
 
+def run_effective_time(run):
+    """规则 1 判龄取的时间：created_at 与 updated_at 中较新者。
+
+    GitHub 在运行结束（conclusion 落定）时刷新 updated_at：一个 3.6 小时前
+    创建、几分钟前才成功完成的运行，只按 created_at 判龄会漏出 3.5 小时窗口、
+    被再触发一次冗余 dispatch；取较新者即按「最近一次活动/完成时刻」计龄。
+    任一字段缺失或损坏（解析失败）时回退另一字段；两者都不可用返回 None。
+    """
+    created = parse_time(run.get("created_at"))
+    updated = parse_time(run.get("updated_at"))
+    if created is None:
+        return updated
+    if updated is None:
+        return created
+    return created if created >= updated else updated
+
+
 def decide(runs, now):
     """按规则给出 ('TRIGGER' 或 'SKIP', 说明)。runs 为 API 返回的 workflow_runs（按创建时间降序）。"""
     for run in runs:
         if run.get("conclusion") in DONE_CONCLUSIONS:
-            created = parse_time(run.get("created_at"))
-            if created is not None:
-                age = (now - created).total_seconds()
+            finished = run_effective_time(run)
+            if finished is not None:
+                age = (now - finished).total_seconds()
                 if age <= RECENT_SUCCESS_SECONDS:
                     return "SKIP", "reason=recent_success age=%.2fh" % (age / 3600)
             break
@@ -154,6 +175,7 @@ def decide(runs, now):
         if run.get("status") in RUNNING_STATES:
             return "SKIP", "reason=in_flight id=%s status=%s" % (run.get("id"), run.get("status"))
     if runs:
+        # 规则 3 只看 created_at（「新建」的语义即创建时刻；见模块 docstring 的取舍说明）
         created = parse_time(runs[0].get("created_at"))
         if created is not None and (now - created).total_seconds() <= RECENT_ANY_SECONDS:
             return "SKIP", "reason=recent_run id=%s status=%s conclusion=%s" % (

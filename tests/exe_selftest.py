@@ -22,7 +22,10 @@
          起=止往前 119 个月（与「近10年」预设同口径）；在内置数据 / 在线快照
          （预置合法落盘文件，不联网）/ 添加数据 / 恢复内置数据 之后都成立；
          补录越过 MaxDate（2099-12）的月份时默认值夹回界内（不抛
-         ArgumentOutOfRangeException）；--from/--to 已指定的一侧不被数据刷新重置
+         ArgumentOutOfRangeException）；--from/--to 已指定的一侧不被数据刷新重置；
+         显式 --from/--to 恰等于默认值时也计为已设定（独审 Minor：值未变化不
+         触发 ValueChanged，靠 ApplyOptions 直接置 touched；dump-state 暴露
+         custom_from_touched / custom_to_touched 供断言）
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -477,6 +480,28 @@ def step_custom_defaults(rep, exp, exp_months):
     per["user_specified_not_reset"] = {"expected": "2020-03 ~ 2024-07",
                                        "actual": st["window_text"]}
     ok = ok and st["window_text"] == "2020-03 ~ 2024-07"
+    shutil.rmtree(d, ignore_errors=True)
+
+    # 8)（独审 Minor）显式 --from/--to 恰等于默认值：同样计为「已设定」。
+    #    WinForms 只在值实际变化时触发 ValueChanged，恰等于默认值时事件不来——
+    #    修复前该侧 touched 为 false，同会话内数据再前进（交互模式点「更新数据」）
+    #    后会被默认值跟随移走。无头路径取数/补录（--update-now、--add）都在窗口
+    #    创建前装配数据，同一次运行内无法复现「之后再前进」，故以 dump 暴露的
+    #    touched 标志断言前半段；后半段（touched 侧不被 SyncCustomDefaults 重置）
+    #    由上面 2)–5)、7) 各用例覆盖（默认跟随恰好只发生在未设定的一侧）。
+    #    窗口文字 == 默认窗口同时自证「给的值恰等于默认」（事件确实不会来）。
+    d = mkdata()
+    exp_from, exp_to = month_add(last_data, -119), last_data
+    st = dump(["--view", "custom", "--from", exp_from, "--to", exp_to], d)
+    want_eq = default_window(last_data)
+    per["explicit_equal_default_touched"] = {
+        "from": exp_from, "to": exp_to,
+        "expected_window": want_eq, "actual_window": st["window_text"],
+        "from_touched": st["custom_from_touched"], "to_touched": st["custom_to_touched"],
+    }
+    ok = ok and (st["window_text"] == want_eq
+                 and st["custom_from_touched"] is True
+                 and st["custom_to_touched"] is True)
     shutil.rmtree(d, ignore_errors=True)
 
     rep["custom_defaults"] = {

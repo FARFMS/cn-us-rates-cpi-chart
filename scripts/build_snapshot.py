@@ -20,7 +20,7 @@
         [--source-commit <40位sha>] [--generated-at <ISO8601UTC>] [--data-dir <data/raw>]
     python scripts/build_snapshot.py --check        # 自检：内存中生成并逐项校验，不写文件
 
-只用标准库。发布规则（只有 data.csv 内容变化才提交推送）由
+只用标准库。发布规则（data.csv 或 README.md 内容有变化才提交推送）由
 .github/workflows/update-snapshot.yml 实施，本脚本只负责生成与校验。
 
 作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
@@ -76,9 +76,10 @@ data.csv 的 sha256、各来源取数状态（fetch.cn_ok / fetch.us_ok）与已
 
 ## 更新机制
 
-由（私有的）代码仓库的 GitHub Actions 定时任务每 4 小时运行一次取数与比对：
-仅当 data.csv 内容发生变化时才提交并推送到本仓库，无变化不产生新提交。
-“实时”指官方发布后最迟约 4 小时进入本快照。
+由（私有的）代码仓库的 Actions 工作流 update-snapshot 取数与比对：data.csv 或
+本 README 内容发生变化时才提交并推送到本仓库（meta.json 随提交一并更新），
+无变化不产生新提交。官方发布后通常 4–5 小时内进入本快照，以 Actions 实际
+运行为准，不承诺准点。
 
 ## 引用方式
 

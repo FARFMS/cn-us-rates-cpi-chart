@@ -1,6 +1,6 @@
 # 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 # update-snapshot.yml — 定时生成数据快照并推送到公共快照仓库
-# FARFMS/cn-us-rates-cpi-data（只有 data.csv 内容变化才提交推送）。
+# FARFMS/cn-us-rates-cpi-data（data.csv 或 README.md 内容变化才提交推送）。
 #
 # 动作版本依据（2026-12-01 经 api.github.com/repos/<action>/releases/latest 查证）：
 #   actions/checkout@v7     最新 release v7.0.1（2026-07-20）——探针工作流用的 v4 基于
@@ -74,7 +74,7 @@ jobs:
       - name: 生成快照三件套（data.csv / meta.json / README.md）
         run: python scripts/build_snapshot.py --out-dir "$RUNNER_TEMP/snapshot" --source-commit "$GITHUB_SHA"
 
-      - name: 经部署密钥推送到快照仓库（data.csv 无变化则跳过提交）
+      - name: 经部署密钥推送到快照仓库（data.csv 与 README.md 均无变化则跳过提交）
         env:
           DATA_REPO_DEPLOY_KEY: ${{ secrets.DATA_REPO_DEPLOY_KEY }}
         run: |
@@ -108,10 +108,15 @@ jobs:
             git checkout -B main
           fi
 
-          # 发布规则：只有 data.csv 内容发生变化才提交并推送（meta.json / README.md 随之更新）
-          NEW="$RUNNER_TEMP/snapshot/data.csv"
-          if [ -f data.csv ] && cmp -s data.csv "$NEW"; then
-            echo "SKIP: data.csv 无变化，不产生新提交（meta.json / README.md 也不动）"
+          # 发布规则：data.csv 或 README.md 内容发生变化才提交并推送（meta.json
+          # 随之更新）——README 单独变化（如说明勘误）也要能发出去，否则勘误永远
+          # 留在私有仓库里；两者均无变化时 meta.json 也不动。首次运行仓库为空
+          # （data.csv/README.md 不存在）同样提交。
+          NEW_DATA="$RUNNER_TEMP/snapshot/data.csv"
+          NEW_README="$RUNNER_TEMP/snapshot/README.md"
+          if [ -f data.csv ] && cmp -s data.csv "$NEW_DATA" \
+             && [ -f README.md ] && cmp -s README.md "$NEW_README"; then
+            echo "SKIP: data.csv 与 README.md 均无变化，不产生新提交（meta.json 也不动）"
           else
             cp "$RUNNER_TEMP/snapshot/data.csv" "$RUNNER_TEMP/snapshot/meta.json" "$RUNNER_TEMP/snapshot/README.md" .
             git add data.csv meta.json README.md

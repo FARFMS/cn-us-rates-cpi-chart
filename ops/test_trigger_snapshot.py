@@ -30,15 +30,20 @@ NOW = datetime.datetime(2026, 12, 3, 1, 20, 0, tzinfo=datetime.timezone.utc)
 OK = (200, {"workflow_runs": []}, NOW)  # 查询成功且没有任何运行 → 会走到触发
 
 
-def run(id_, hours_ago, status="completed", conclusion="failure"):
-    """构造一条运行记录：hours_ago 小时前创建。"""
+def run(id_, hours_ago, status="completed", conclusion="failure", updated_hours_ago=None):
+    """构造一条运行记录：hours_ago 小时前创建；updated_hours_ago 给出时附
+    updated_at（N 小时前刷新——GitHub 在运行结束/状态变化时刷新该字段）。"""
     created = NOW - datetime.timedelta(hours=hours_ago)
-    return {
+    rec = {
         "id": id_,
         "created_at": created.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "status": status,
         "conclusion": conclusion,
     }
+    if updated_hours_ago is not None:
+        rec["updated_at"] = (NOW - datetime.timedelta(hours=updated_hours_ago)) \
+            .strftime("%Y-%m-%dT%H:%M:%SZ")
+    return rec
 
 
 def test_decide():
@@ -46,6 +51,23 @@ def test_decide():
         ("成功 1 小时前", [run(1, 1, "completed", "success")], "SKIP", "recent_success"),
         ("成功 3.5 小时前（边界）", [run(1, 3.5, "completed", "success")], "SKIP", "recent_success"),
         ("成功 10 小时前", [run(1, 10, "completed", "success")], "TRIGGER", None),
+        ("成功 3.6 小时前创建、5 分钟前完成（updated_at 判龄）",
+         [run(1, 3.6, "completed", "success", updated_hours_ago=5 / 60)], "SKIP", "recent_success"),
+        ("成功 10 小时前创建、3.5 小时前完成（updated_at 边界）",
+         [run(1, 10, "completed", "success", updated_hours_ago=3.5)], "SKIP", "recent_success"),
+        ("成功 4 小时前创建并完成", [run(1, 4, "completed", "success", updated_hours_ago=4)],
+         "TRIGGER", None),
+        ("成功 3.6 小时前创建、无 updated_at → 回退 created 判龄",
+         [run(1, 3.6, "completed", "success")], "TRIGGER", None),
+        ("updated_at 损坏 → 回退 created_at（2 小时前成功）",
+         [{"id": 1,
+           "created_at": (NOW - datetime.timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+           "updated_at": "garbage", "status": "completed", "conclusion": "success"}],
+         "SKIP", "recent_success"),
+        ("updated_at 早于 created_at → 取较新者（created）",
+         [run(1, 1, "completed", "success", updated_hours_ago=10)], "SKIP", "recent_success"),
+        ("失败 3.6 小时前创建、5 分钟前完成：规则 3 只看新建 → 仍触发",
+         [run(1, 3.6, "completed", "failure", updated_hours_ago=5 / 60)], "TRIGGER", None),
         ("最新一条进行中", [run(2, 0.1, "in_progress", None), run(1, 10, "completed", "success")], "SKIP", "in_flight"),
         ("最新一条排队中", [run(2, 0.2, "queued", None), run(1, 10, "completed", "success")], "SKIP", "in_flight"),
         ("5 分钟前失败", [run(2, 5 / 60, "completed", "failure"), run(1, 10, "completed", "success")], "SKIP", "recent_run"),

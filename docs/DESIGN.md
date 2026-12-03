@@ -169,3 +169,29 @@ PDF 打印渲染是与用户所见最接近的整页证据。**横版**（landsc
 - 用户已设定过的一侧（手动改、或 `--from` / `--to` 显式给出）不再被数据刷新
   重置——更新数据不应覆盖用户的手动选择。
 - 该规则只影响「自定义」模式取值；各预设（非自定义）的窗口口径不受影响。
+
+## 八、收尾修订补记（2026-12-03，独审三项 Minor）
+
+- **「已设定」标志的置位方式（§七 第 3 条的落实补丁）**：显式 `--from` / `--to`
+  现在在 ApplyOptions 里直接置 `_customFromTouched` / `_customToTouched`，不再
+  依赖 ValueChanged——该事件只在值实际变化时触发，显式值恰等于当时默认值时
+  事件不来，该侧会被同会话内数据刷新后的默认值跟随移走（触发面：`--view
+  custom` + 值恰等于默认 + 同会话数据再前进，仅交互模式可遇）。实测对照：
+  显式值恰等于默认（2016-11 ~ 2026-10）时修复前 touched=false，显式值与默认
+  不同时 touched=true（事件确实来了）——两例互证前提成立。`--dump-state`
+  相应新增 `custom_from_touched` / `custom_to_touched` 两个字段供自测断言
+  （tests/exe_selftest.py step_custom_defaults 第 8 例；tests/exe_online_test.py
+  O17 为联网侧同款）。
+- **服务器端触发脚本（ops/trigger_snapshot.py）规则 1 判龄**：改取运行
+  created_at 与 updated_at 中较新者（任一缺失/损坏回退另一字段）——3.6 小时前
+  创建、几分钟前才成功完成的运行也计入「最近成功」。规则 2 是纯状态判断
+  （排队/进行中），不涉时间，无需改；规则 3 的语义是「新建」，仍只看
+  created_at——本工作流单次 20 分钟封顶，刚结束的运行其创建必已落在 30 分钟
+  窗口内，改看较晚时间只会无谓扩大跳过面。用例见 ops/test_trigger_snapshot.py。
+- **公开快照仓库 README 模板措辞如实化（scripts/build_snapshot.py）**：不再写
+  「GitHub Actions 定时任务每 4 小时运行一次」（原生定时实测未生效）与
+  「最迟约 4 小时」，改为「官方发布后通常 4–5 小时内进入本快照，以 Actions
+  实际运行为准，不承诺准点」，与主 README 口径一致。配套把快照提交条件从
+  「仅 data.csv 变化才提交」扩为「data.csv 或 README.md 变化才提交」
+  （.github/workflows/update-snapshot.yml；meta.json 仍只在有提交时一并更新）——
+  否则 README 勘误永远发布不出去。
