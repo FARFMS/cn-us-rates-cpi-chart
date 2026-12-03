@@ -30,6 +30,8 @@
          文件属性（产品名称/文件说明/原始文件名，PowerShell 读数）、窗口标题、
          界面左上标题、命令行用法头都写「观澜」；T3 默认数据目录名保持
          `中美利率与CPI四曲线` 不变（源码核对）
+    E1-13（REQUIREMENTS §8 U6）exe 文件属性：FileVersion / ProductVersion ==
+         1.1.0.0（app/AssemblyInfo.cs 三特性同设，与程序内「观澜 1.1」一致）
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -676,6 +678,30 @@ def step_rename(rep):
     return ok
 
 
+# ---------------------------------------------------------------- 文件属性版本号（§8 U6）
+def step_version(rep):
+    """E1-13（§8 U6）：exe 文件属性 FileVersion / ProductVersion == 1.1.0.0，
+    与程序内「观澜 1.1」（dump-state 的 exe 字段）一致。"""
+    cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+           "$vi=(Get-Item -LiteralPath '%s').VersionInfo; "
+           "[ordered]@{FileVersion=$vi.FileVersion;ProductVersion=$vi.ProductVersion} | ConvertTo-Json"
+           % EXE.replace("'", "''"))
+    p = subprocess.run([PS, "-NoProfile", "-Command", cmd], capture_output=True, timeout=60)
+    vi = {}
+    try:
+        vi = json.loads(p.stdout.decode("utf-8", "replace"))
+    except Exception:
+        vi = {"raw": p.stdout.decode("utf-8", "replace")[-200:],
+              "stderr": p.stderr.decode("utf-8", "replace")[-200:]}
+    if not isinstance(vi, dict):
+        vi = {"raw": str(vi)}
+    ok = (p.returncode == 0
+          and vi.get("FileVersion") == "1.1.0.0"
+          and vi.get("ProductVersion") == "1.1.0.0")
+    rep["version"] = vi | {"PASS": ok}
+    return ok
+
+
 # ---------------------------------------------------------------- 几何断言
 def step_geometry(rep, st):
     ub = st["ui_bounds"]
@@ -831,6 +857,7 @@ def main() -> int:
     results.append(("no_pollution", step_no_pollution(rep["steps"])))
     results.append(("rebuild", step_rebuild(rep["steps"])))
     results.append(("rename", step_rename(rep["steps"])))
+    results.append(("version", step_version(rep["steps"])))
 
     shot_ok, st_ref = step_screenshots(rep["steps"])
     results.append(("screenshots", shot_ok))

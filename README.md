@@ -89,12 +89,13 @@ Run workflow 手动触发一次即可。
 # 重建 exe（一条命令，Windows 自带 csc，零第三方依赖）
 uv run --with openpyxl --with pywin32 python scripts/build_exe.py
 
-# exe 离线自测（12 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
-# 程序集、无污染、一条命令重建等价、截图像素、几何、三段回归）
+# exe 离线自测（14 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
+# 程序集、无污染、一条命令重建等价、改名属性、文件属性版本号 1.1.0.0、
+# 截图像素、几何、三段回归）
 uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
 
-# exe 联网自测（16 步：127.0.0.1 模拟服务覆盖成功/退回/坏数据/超时/预算/
-# 恢复内置/损坏自愈等 + 真实联网冒烟双态断言）
+# exe 联网自测（18 步：127.0.0.1 模拟服务覆盖成功/退回/坏数据/超时/预算/
+# 恢复内置/损坏自愈/全新目录首更/写不进去等 + 真实联网冒烟双态断言）
 uv run --with openpyxl --with pywin32 python tests/exe_online_test.py
 
 # 生成快照三件套（Actions 同一脚本；--check 只自检不写文件）
