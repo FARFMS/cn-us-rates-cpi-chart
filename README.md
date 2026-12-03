@@ -1,6 +1,6 @@
 # 观澜 · 中美利率与 CPI 四曲线（exe 单文件程序 + Excel 工作簿）
 
-一个**双击即用**的 Windows 小程序「观澜」（`dist/观澜.exe`）：1990-01 至今
+一个**双击即用**的 Windows 小程序「观澜」（`dist/观澜.exe`，带观澜图标）：1990-01 至今
 中国利率 / 中国 CPI 同比 / 美国联邦基金利率 / 美国 CPI 同比四组月度数据，以时间为
 横轴画四条曲线。不需要安装 Python、Excel 或任何运行库；不联网也能看图，联网只为
 更新数据。
@@ -89,8 +89,12 @@ Run workflow 手动触发一次即可。
 # 重建 exe（一条命令，Windows 自带 csc，零第三方依赖）
 uv run --with openpyxl --with pywin32 python scripts/build_exe.py
 
-# exe 离线自测（14 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
-# 程序集、无污染、一条命令重建等价、改名属性、文件属性版本号 1.1.0.0、
+# 仅改图标时才需要：从仓库根 观澜.png 重新生成 app/观澜.ico（需 Pillow；
+# build_exe 只读现成 .ico，常规重建不带 Pillow）
+uv run --with pillow python scripts/make_icon.py
+
+# exe 离线自测（15 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
+# 程序集、无污染、一条命令重建等价、改名属性、文件属性版本号 1.1.0.0、exe 图标、
 # 截图像素、几何、三段回归）
 uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
 

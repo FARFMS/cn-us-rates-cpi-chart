@@ -10,7 +10,10 @@
     1. 复用 scripts/build_workbook.py 的 load_all()（利率生效日→月值等口径）
        生成 data/merged/builtin.csv；
     2. 调 C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe 把 app/*.cs
-       连同快照（嵌入资源 CnUs.BuiltinCsv）与 app/app.manifest 编成单文件 WinForms exe。
+       连同快照（嵌入资源 CnUs.BuiltinCsv）与 app/app.manifest 编成单文件 WinForms
+       exe，并以 /win32icon 嵌入 app/观澜.ico（图标经 csc 写进 exe 的图标组资源，
+       标题栏/任务栏/资源管理器随之显示；app/观澜.ico 由 scripts/make_icon.py 从
+       仓库根 观澜.png 生成，仅重建图标时需要 Pillow——构建只读现成 .ico）。
     产物不依赖 Python：数据以资源编进 exe，运行期零第三方组件。
 
 作者: 王虹峰 <wanghongfeng@mozihealthcare.cn>
@@ -57,13 +60,19 @@ def run_csc(csc: str, out_exe: str) -> None:
     if not srcs:
         sys.exit("[build_exe] app/ 下没有 .cs 源文件")
     manifest = os.path.normpath(os.path.join(PROJ, "app", "app.manifest"))
+    icon = os.path.normpath(os.path.join(PROJ, "app", "观澜.ico"))
     snapshot = os.path.normpath(SNAPSHOT)
     if not os.path.exists(manifest):
         sys.exit("[build_exe] 缺少清单 " + manifest)
+    if not os.path.exists(icon):
+        sys.exit("[build_exe] 缺少图标 " + icon
+                 + "（REQUIREMENTS §9：先 uv run --with pillow python "
+                   "scripts/make_icon.py 生成，不静默产出无图标 exe）")
     args = [
         csc, "/nologo", "/target:winexe", "/platform:anycpu", "/optimize+",
         "/codepage:65001", "/utf8output",
         "/win32manifest:" + manifest,
+        "/win32icon:" + icon,
         "/resource:" + snapshot + ",CnUs.BuiltinCsv",
         "/out:" + os.path.normpath(out_exe),
         "/r:System.dll", "/r:System.Core.dll",

@@ -32,6 +32,15 @@
          `中美利率与CPI四曲线` 不变（源码核对）
     E1-13（REQUIREMENTS §8 U6）exe 文件属性：FileVersion / ProductVersion ==
          1.1.0.0（app/AssemblyInfo.cs 三特性同设，与程序内「观澜 1.1」一致）
+    E1-14（REQUIREMENTS §9 V1）exe 图标：PowerShell + System.Drawing 提取
+         [Icon]::ExtractAssociatedIcon(exe) 非空且 32×32；与 app/观澜.ico 的
+         32 档逐点比对（1024 点全比，容忍度 0）。ico 参照用纯 stdlib 解码
+         （解析 ICONDIR→PNG/BMP 帧），不走 GDI+ `Icon(ico,32,32)`——实测后者在
+         Pillow 全 PNG 帧 ICO 上选帧/透明语义错乱（与真帧 1024 点全不一致，
+         请求 256 返回 128×128），属选帧级差异而非可阈值化的转换差异；
+         另断言非全透明（alpha>0 像素数为正且占比合理）。去掉 /win32icon 的
+         构建：①通常仍非空（退回 .exe 关联的默认图标）但②必不一致——
+         该步变红，即 §9 V4 的变异断言有效。
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -702,6 +711,181 @@ def step_version(rep):
     return ok
 
 
+# ---------------------------------------------------------------- exe 图标（§9 V1）
+def _parse_argb_hex(s):
+    """'AARRGGBB,AARRGGBB,...'（Color.ToArgb().ToString('X8')）→ [(A,R,G,B), ...]"""
+    out = []
+    for tok in s.split(","):
+        tok = tok.strip()
+        if len(tok) != 8:
+            raise ValueError("bad pixel token %r" % tok[:20])
+        v = int(tok, 16)
+        out.append(((v >> 24) & 255, (v >> 16) & 255, (v >> 8) & 255, v & 255))
+    return out
+
+
+def _ico_frame_argb(ico_path, want):
+    """纯 stdlib 读 ICO 指定尺寸帧的像素，返回 {"px", "frames", "format"}。
+
+    px 为 [(A,R,G,B), ...]（行优先）；frames 为目录帧清单（如 "16p 20p ... 256p"，
+    p=PNG 条目 / b=BMP 条目）；format 为所选帧格式。
+    不走 GDI+（`New-Object Icon(ico,32,32)`）：实测它在 Pillow 全 PNG 帧的 ICO 上
+    选帧/透明语义错乱（与真帧 1024 点全不一致、请求 256 返回 128×128），属选帧级
+    错误而非可阈值化的转换差异；exe 侧仍走系统 ExtractAssociatedIcon（V1 语义）。
+    """
+    data = open(ico_path, "rb").read()
+    if data[:4] != b"\x00\x00\x01\x00":
+        raise ValueError("not an ico: %r" % ico_path)
+    n = struct.unpack("<H", data[4:6])[0]
+    entries = []
+    for i in range(n):
+        off = 6 + 16 * i
+        w, h, _colors, _r, _planes, _bpp, size, offset = struct.unpack(
+            "<BBBBHHII", data[off:off + 16])
+        w = w or 256
+        h = h or 256
+        is_png = data[offset:offset + 8] == b"\x89PNG\r\n\x1a\n"
+        entries.append((w, h, is_png, size, offset))
+    frames = ["%d%s" % (w, "p" if is_png else "b") for w, h, is_png, _s, _o in entries]
+    for w, h, is_png, size, offset in entries:
+        if (w, h) != (want, want):
+            continue
+        raw = data[offset:offset + size]
+        if is_png:
+            tmp = tempfile.mkdtemp(prefix="cnus_ico_frame_")
+            png_path = os.path.join(tmp, "frame.png")
+            try:
+                with open(png_path, "wb") as f:
+                    f.write(raw)
+                pw, ph, nch, px = read_png(png_path)
+                if (pw, ph, nch) != (want, want, 4):
+                    raise ValueError("ico %d-frame png %dx%dx%d unexpected"
+                                     % (want, pw, ph, nch))
+                out = []
+                for y in range(want):
+                    for x in range(want):
+                        o = (y * want + x) * 4
+                        out.append((px[o + 3], px[o], px[o + 1], px[o + 2]))
+                return {"px": out, "frames": frames, "format": "png"}
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+        # 32bpp BMP 帧：BITMAPINFOHEADER 高 = 2×（XOR+AND），自底向上 BGRA
+        bi_w, bi_h = struct.unpack("<ii", raw[4:12])
+        if (bi_w, bi_h) != (want, 2 * want):
+            raise ValueError("ico %d-frame bmp %dx%d unexpected" % (want, bi_w, bi_h))
+        stride = want * 4
+        out = []
+        for y in range(want - 1, -1, -1):
+            for x in range(want):
+                o = 40 + y * stride + x * 4
+                out.append((raw[o + 3], raw[o + 2], raw[o + 1], raw[o]))
+        return {"px": out, "frames": frames, "format": "bmp32"}
+    raise ValueError("ico has no %dx%d frame (frames=%s)" % (want, want, frames))
+
+
+def step_icon(rep):
+    """E1-14（§9 V1/V4）：dist exe 内嵌图标 == app/观澜.ico 的 32 档逐像素。
+
+    ① PowerShell + System.Drawing：[Icon]::ExtractAssociatedIcon(exe) 非空且
+    32×32（系统真实提取路径，即资源管理器/标题栏所用的图标组）；
+    ② 提取位图与 ico 的 32 档（_ico_frame_argb 纯 stdlib 解码）1024 点逐点比对
+    （容忍度 0——实测逐点全等；差异分布随报告落盘，非零才需要阈值辩护）；
+    ③ 非全透明（alpha>0 像素数为正且占比合理：圆环图标四周留 4% 透明边距，
+    不可能全实心也不可能全空）。
+    """
+    ps = (
+        "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
+        "Add-Type -AssemblyName System.Drawing; "
+        "$ErrorActionPreference='Stop'; "
+        "function DumpPx($bmp){ $sb=New-Object System.Text.StringBuilder; "
+        "for($y=0;$y -lt $bmp.Height;$y++){ for($x=0;$x -lt $bmp.Width;$x++){ "
+        "[void]$sb.Append($bmp.GetPixel($x,$y).ToArgb().ToString('X8')); "
+        "[void]$sb.Append(',') } }; $sb.ToString().TrimEnd(',') }; "
+        "$r=[ordered]@{}; "
+        "$a=[System.Drawing.Icon]::ExtractAssociatedIcon('" + EXE.replace("'", "''") + "'); "
+        "$r.extracted_nonnull=($null -ne $a); "
+        "$r.extracted_size=''; $r.extracted_px=''; "
+        "if($null -ne $a){ $ab=$a.ToBitmap(); "
+        "$r.extracted_size=('{0}x{1}' -f $ab.Width,$ab.Height); "
+        "if($ab.Width -eq 32 -and $ab.Height -eq 32){ $r.extracted_px=DumpPx $ab } }; "
+        "$r | ConvertTo-Json"
+    )
+    p = subprocess.run([PS, "-NoProfile", "-Command", ps], capture_output=True, timeout=120)
+    detail: dict = {"ps_rc": p.returncode}
+    ok = p.returncode == 0
+    data = {}
+    if ok:
+        try:
+            data = json.loads(p.stdout.decode("utf-8", "replace"))
+            ok = isinstance(data, dict)
+        except Exception as e:
+            ok = False
+            detail["parse_error"] = repr(e)
+    if not ok:
+        detail["stdout_tail"] = p.stdout.decode("utf-8", "replace")[-300:]
+        detail["stderr_tail"] = p.stderr.decode("utf-8", "replace")[-300:]
+        rep["icon"] = detail | {"PASS": False}
+        return False
+
+    nonnull = bool(data.get("extracted_nonnull"))
+    detail["extracted_nonnull"] = nonnull
+    detail["extracted_size"] = data.get("extracted_size")
+    # ① 提取非空且 32×32
+    ok = nonnull and data.get("extracted_size") == "32x32"
+
+    ico = os.path.normpath(os.path.join(PROJ, "app", "观澜.ico"))
+    px_ico = []
+    try:
+        ref = _ico_frame_argb(ico, 32)
+        px_ico = ref["px"]
+        detail["ico_frames"] = ref["frames"]
+        detail["ico_32frame_format"] = ref["format"]
+        detail["ico_ref_source"] = ("stdlib-decoded ico 32 frame; GDI+ "
+                                    "Icon(ico,32,32) 实测选帧错乱不可作参照")
+    except Exception as e:
+        ok = False
+        detail["ico_ref_error"] = repr(e)
+    px_exe = []
+    try:
+        px_exe = _parse_argb_hex(data.get("extracted_px") or "")
+    except Exception as e:
+        ok = False
+        detail["parse_error"] = repr(e)
+
+    n_cmp = min(len(px_exe), len(px_ico))
+    exact = 0
+    diff_hist = {}  # 非零 |通道差| 值 → 出现次数（A/R/G/B 四通道合计）
+    max_diff = 0
+    for pe, pi in zip(px_exe, px_ico):
+        if pe == pi:
+            exact += 1
+            continue
+        for ce, ci in zip(pe, pi):
+            d = abs(ce - ci)
+            if d:
+                diff_hist[d] = diff_hist.get(d, 0) + 1
+                max_diff = max(max_diff, d)
+    alpha_exe = sum(1 for px in px_exe if px[0] > 0)
+    alpha_ico = sum(1 for px in px_ico if px[0] > 0)
+    ratio_exe = alpha_exe / len(px_exe) if px_exe else 0.0
+    ratio_ico = alpha_ico / len(px_ico) if px_ico else 0.0
+    detail["pixels"] = {
+        "compared": n_cmp,
+        "exact_equal": exact,
+        "mismatch_pixels": (n_cmp - exact) if n_cmp else None,
+        "channel_absdiff_hist": {str(k): v for k, v in sorted(diff_hist.items())},
+        "max_channel_absdiff": max_diff,
+        "exe_alpha_pos": alpha_exe, "exe_alpha_ratio": round(ratio_exe, 4),
+        "ico_alpha_pos": alpha_ico, "ico_alpha_ratio": round(ratio_ico, 4),
+    }
+    # ② 容忍度 0：1024 点逐点 ARGB 全等
+    ok = ok and n_cmp == 1024 and exact == 1024
+    # ③ 非全透明：alpha>0 像素数为正、占比在合理区间（有透明边距、不可能全空/全实）
+    ok = ok and 0.05 <= ratio_exe <= 0.95 and 0.05 <= ratio_ico <= 0.95
+    rep["icon"] = detail | {"PASS": ok}
+    return ok
+
+
 # ---------------------------------------------------------------- 几何断言
 def step_geometry(rep, st):
     ub = st["ui_bounds"]
@@ -858,6 +1042,7 @@ def main() -> int:
     results.append(("rebuild", step_rebuild(rep["steps"])))
     results.append(("rename", step_rename(rep["steps"])))
     results.append(("version", step_version(rep["steps"])))
+    results.append(("icon", step_icon(rep["steps"])))
 
     shot_ok, st_ref = step_screenshots(rep["steps"])
     results.append(("screenshots", shot_ok))

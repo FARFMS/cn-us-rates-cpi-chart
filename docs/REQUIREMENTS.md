@@ -232,3 +232,13 @@
 | V2 | 数据、更新链路、状态提示、版本号 1.1.0.0 均不变；三套自测不回退 | 全量自测 |
 | V3 | 可复现：`uv run --with pillow python scripts/make_icon.py` 重新生成 ico，`python scripts/build_exe.py` 产出带图标的 exe | 重建记录 |
 | V4 | 图标断言有效：去掉 `/win32icon` 的构建必须让该断言变红 | 变异验证 |
+
+### 9.4 已知边角
+
+- Pillow 生成的 ICO 各档均为 PNG 压缩条目（Vista+ 标准）：Shell、资源管理器、窗口标题栏与
+  任务栏均正常显示（已用 `ExtractAssociatedIcon` 逐像素比对、WM_GETICON 与窗口截图实测）。
+  但 .NET GDI+ 的 `New-Object System.Drawing.Icon(<ico>, 32, 32)` 直接读该 `.ico` 文件时
+  会选帧错乱（请求 256 返回 128×128）——该解码路径的兼容性限制，不影响 exe 内嵌图标与
+  系统显示；测试因此用标准库解析 ICO 的 32 档作参照。
+- 若日后要把这张图标交给只认传统 BMP 条目的第三方工具，可在 `scripts/make_icon.py` 增加
+  「小尺寸写 BMP 条目、256 保留 PNG」的输出选项。
