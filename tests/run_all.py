@@ -26,6 +26,9 @@ STAGES = [
     ("structure", [sys.executable, os.path.join(HERE, "verify_structure.py")]),
     ("data", [sys.executable, os.path.join(HERE, "verify_data.py")]),
     ("com", [sys.executable, os.path.join(HERE, "verify_com.py")]),
+    # workflow 阶段：校验 update-snapshot.yml 推送步骤 known_hosts 的 GitHub 主机公钥
+    # 三行（防手抄改坏；传入的工作簿路径参数被该脚本忽略）
+    ("workflow", [sys.executable, os.path.join(HERE, "verify_workflow.py")]),
 ]
 
 

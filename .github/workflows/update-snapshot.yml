@@ -1,6 +1,7 @@
 # 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 # update-snapshot.yml — 定时生成数据快照并推送到公共快照仓库
-# FARFMS/cn-us-rates-cpi-data（data.csv 或 README.md 内容变化才提交推送）。
+# FARFMS/cn-us-rates-cpi-data（data.csv / README.md / sz_index_daily.csv /
+# sz_meta.json 任一内容变化才提交推送）。
 #
 # 动作版本依据（2026-12-01 经 api.github.com/repos/<action>/releases/latest 查证）：
 #   actions/checkout@v7     最新 release v7.0.1（2026-07-20）——探针工作流用的 v4 基于
@@ -14,7 +15,9 @@
 #     runner 用完即销毁，末尾再显式删除私钥文件双保险；
 #   - known_hosts 为 GitHub 官方 SSH 主机密钥（三行，ssh-keyscan 实测比对过），
 #     StrictHostKeyChecking 开启，不盲写 yes；
-#   - 不使用任何第三方 action；快照仓库只收 data.csv / meta.json / README.md 三个文件。
+#   - 不使用任何第三方 action；快照仓库只收 data.csv / meta.json / README.md /
+#     sz_index_daily.csv / sz_meta.json 五个文件（后两个为深证成指 399001 日线，
+#     REQUIREMENTS §11 S1：data.csv 与 meta.json 的内容与含义不变，旧版 exe 不受影响）。
 name: update-snapshot
 
 on:
@@ -55,6 +58,23 @@ jobs:
         continue-on-error: true
         run: python scripts/fetch_us_data.py
 
+      - name: 取深证成指日线（国证指数主源，399001）
+        id: fetch_sz
+        continue-on-error: true
+        run: python scripts/fetch_sz_index.py
+        # 失败不阻断：主源失败时 build_snapshot 会用东方财富备源做尾部追加，
+        # 或沿用上一版并在 sz_meta.json 标 ok=false（REQUIREMENTS §11 S2）
+
+      - name: 记录指数取数状态（写入 SZ_FETCH_OK，供 build_snapshot 决定全量/回退）
+        if: always()
+        run: |
+          if [ "${{ steps.fetch_sz.outcome }}" = "failure" ]; then
+            echo "SZ_FETCH_OK=0" >> "$GITHUB_ENV"
+            echo "::warning::fetch_sz_index.py 失败——build_snapshot 将尝试备源尾部追加或沿用上一版，sz_meta.json 将如实记录 ok=false"
+          else
+            echo "SZ_FETCH_OK=1" >> "$GITHUB_ENV"
+          fi
+
       - name: 记录取数状态（写入 meta.json 的 fetch.cn_ok / fetch.us_ok）
         if: always()
         run: |
@@ -71,10 +91,12 @@ jobs:
             echo "US_FETCH_OK=1" >> "$GITHUB_ENV"
           fi
 
-      - name: 生成快照三件套（data.csv / meta.json / README.md）
+      - name: 生成快照（data.csv / meta.json / README.md + 指数两件套）
         run: python scripts/build_snapshot.py --out-dir "$RUNNER_TEMP/snapshot" --source-commit "$GITHUB_SHA"
+        # 旧三件套的生成逻辑一字节不变；sz_index_daily.csv / sz_meta.json 由
+        # build_snapshot 按主源成功/备源尾部追加/沿用上一版策略单独生成（§11 S2）
 
-      - name: 经部署密钥推送到快照仓库（data.csv 与 README.md 均无变化则跳过提交）
+      - name: 经部署密钥推送到快照仓库（五个文件均无变化则跳过提交）
         env:
           DATA_REPO_DEPLOY_KEY: ${{ secrets.DATA_REPO_DEPLOY_KEY }}
         run: |
@@ -88,7 +110,7 @@ jobs:
           cat > "$HOME/.ssh/known_hosts" <<'EOF'
           github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl
           github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=
-          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0QZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6oPWJzK5yu2zB3nAZp+S5hpQs+p1vN1/wsjk=
+          github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk=
           EOF
           export GIT_SSH_COMMAND="ssh -i '$KEY' -o IdentitiesOnly=yes -o UserKnownHostsFile='$HOME/.ssh/known_hosts' -o StrictHostKeyChecking=yes"
 
@@ -108,18 +130,32 @@ jobs:
             git checkout -B main
           fi
 
-          # 发布规则：data.csv 或 README.md 内容发生变化才提交并推送（meta.json
-          # 随之更新）——README 单独变化（如说明勘误）也要能发出去，否则勘误永远
-          # 留在私有仓库里；两者均无变化时 meta.json 也不动。首次运行仓库为空
-          # （data.csv/README.md 不存在）同样提交。
+          # 发布规则：data.csv / README.md / sz_index_daily.csv / sz_meta.json 任一内容
+          # 发生变化才提交并推送（meta.json 随之更新）——README 单独变化（如说明勘误）
+          # 也要能发出去，否则勘误永远留在私有仓库里；均无变化时不产生新提交
+          # （sz_meta.json 的 fetched_at 在数据不变时沿用上一版值，不会因时间戳漂移
+          # 触发提交）。首次运行文件不存在同样提交。备源回退未取到指数文件时
+          # （sz_meta.json ok=false 且不产出 sz_index_daily.csv），仓库既有数据文件
+          # 保持原样、不被删除。
           NEW_DATA="$RUNNER_TEMP/snapshot/data.csv"
           NEW_README="$RUNNER_TEMP/snapshot/README.md"
-          if [ -f data.csv ] && cmp -s data.csv "$NEW_DATA" \
-             && [ -f README.md ] && cmp -s README.md "$NEW_README"; then
-            echo "SKIP: data.csv 与 README.md 均无变化，不产生新提交（meta.json 也不动）"
+          NEW_SZ_DATA="$RUNNER_TEMP/snapshot/sz_index_daily.csv"
+          NEW_SZ_META="$RUNNER_TEMP/snapshot/sz_meta.json"
+          changed=0
+          if [ ! -f data.csv ] || ! cmp -s data.csv "$NEW_DATA"; then changed=1; fi
+          if [ ! -f README.md ] || ! cmp -s README.md "$NEW_README"; then changed=1; fi
+          if [ -f "$NEW_SZ_DATA" ] && { [ ! -f sz_index_daily.csv ] || ! cmp -s sz_index_daily.csv "$NEW_SZ_DATA"; }; then changed=1; fi
+          if [ -f "$NEW_SZ_META" ] && { [ ! -f sz_meta.json ] || ! cmp -s sz_meta.json "$NEW_SZ_META"; }; then changed=1; fi
+          if [ "$changed" = "0" ]; then
+            echo "SKIP: data.csv / README.md / sz_index_daily.csv / sz_meta.json 均无变化，不产生新提交（meta.json 也不动）"
           else
             cp "$RUNNER_TEMP/snapshot/data.csv" "$RUNNER_TEMP/snapshot/meta.json" "$RUNNER_TEMP/snapshot/README.md" .
-            git add data.csv meta.json README.md
+            if [ -f "$NEW_SZ_DATA" ]; then cp "$NEW_SZ_DATA" .; fi
+            if [ -f "$NEW_SZ_META" ]; then cp "$NEW_SZ_META" .; fi
+            files=(data.csv meta.json README.md)
+            if [ -f "$NEW_SZ_DATA" ]; then files+=(sz_index_daily.csv); fi
+            if [ -f "$NEW_SZ_META" ]; then files+=(sz_meta.json); fi
+            git add "${files[@]}"
             git commit -m "数据快照更新 $(date -u +%Y-%m-%dT%H:%M:%SZ)（rows $(grep -c '' data.csv | awk '{print $1-1}')）"
             git push origin main
             echo "PUSHED $(git rev-parse HEAD)"
