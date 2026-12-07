@@ -152,6 +152,11 @@ namespace CnUs
             // 已删除快照时（I-1①）本次会话跳过自动检查。
             Shown += delegate
             {
+                // §11.9 修复：记住的倍率若非快捷档文案（如 1/2500），构造函数里赋的
+                // Text 在句柄创建时只按「匹配列表项」应用、非项文本被丢（句柄创建
+                // 实测会按缓存 SelectedIndex 回退默认档）——窗口显示后回设一次，
+                // 回显与图表/设置文件一致（快捷档本来就能匹配，不受影响）。
+                _cboScale.Text = ScaleUtil.Text(_chart.IndexScale);
                 ShowUserDataProblemIfNeeded();
                 if (AutoCheckOnStartup && !_online.Discarded) OnUpdateData();
             };
@@ -376,13 +381,27 @@ namespace CnUs
             _cboScale.Font = Theme.Font(10f);
             foreach (string it in ScaleUtil.QuickItems) _cboScale.Items.Add(it);
             _cboScale.Text = ScaleUtil.Text(ScaleUtil.Default);
-            // 用户提交（下拉选择 / 回车 / 输入后失焦）→ 解析与夹紧同命令行规则
-            _cboScale.SelectionChangeCommitted += delegate { ApplyScaleFromUi(); };
+            // 用户提交（下拉选择 / 回车 / 输入失焦）→ 解析与夹紧同命令行规则。
+            // §11.9 修复：SelectionChangeCommitted 读「提交项」而非编辑框文本——
+            // .NET 4.8 该事件在原生组合框把点选项写回编辑框**之前**触发（事件时
+            // SelectedIndex 已新、Text 仍是旧值），读 Text 会把旧值重新应用并把
+            // 即将生效的新文案覆写掉（1.2.0.0 用户实测「下拉点选无效」的根因，
+            // combo_probe 最小复现取证：事件时 SelIdx=2、Text 仍 1/1000，原生把
+            // 1/100 写进编辑框发生在 DropDownClosed 之后）。
+            _cboScale.SelectionChangeCommitted += delegate { ApplyScaleFromUi(true); };
             _cboScale.KeyDown += delegate(object sender, KeyEventArgs e)
             {
-                if (e.KeyCode == Keys.Enter) { ApplyScaleFromUi(); e.Handled = true; e.SuppressKeyPress = true; }
+                // §11.9 修复：列表展开时回车交给原生「提交并收起」——提交后由
+                // SelectionChangeCommitted 以提交项应用；收起状态才视为提交手输
+                // 文本，此时吞掉回车（不走任何默认按钮行为）。
+                if (e.KeyCode == Keys.Enter && !_cboScale.DroppedDown)
+                {
+                    ApplyScaleFromUi(false);
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
             };
-            _cboScale.Validated += delegate { ApplyScaleFromUi(); };
+            _cboScale.Validated += delegate { ApplyScaleFromUi(false); };
 
             // 非模态提示行（与按钮同一行左侧，平时为空）：非法输入回退时说明
             _lblScaleHint = new Label();
@@ -798,10 +817,17 @@ namespace CnUs
         }
 
         /// <summary>用户提交（下拉选择 / 回车 / 输入失焦）：解析 → 夹紧 → 应用并记住。
-        /// 非法输入回退上一个有效值，并在按钮行的非模态提示行说明（不弹模态框）。</summary>
-        private void ApplyScaleFromUi()
+        /// 非法输入回退上一个有效值，并在按钮行的非模态提示行说明（不弹模态框）。
+        /// fromSelection=true 为下拉点选提交：此刻 Text 仍是旧值（见 CreateControls
+        /// 里 §11.9 的注释），须读提交项文字；false（回车 / 失焦）读编辑框文本。</summary>
+        private void ApplyScaleFromUi(bool fromSelection)
         {
             string input = _cboScale.Text;
+            if (fromSelection && _cboScale.SelectedIndex >= 0)
+            {
+                string committed = _cboScale.GetItemText(_cboScale.SelectedItem);
+                if (committed != null && committed.Length > 0) input = committed;
+            }
             double k;
             if (ScaleUtil.TryParse(input, out k))
             {
@@ -1303,7 +1329,7 @@ namespace CnUs
         {
             StringBuilder b = new StringBuilder(96 * 1024);
             b.Append("{\n");
-            b.Append("  \"exe\": \"观澜 1.2（第3段·深证成指）\",\n");
+            b.Append("  \"exe\": \"观澜 1.2.1（第3段·深证成指）\",\n");
             // 独审（测试覆盖缺口2）：窗体标题/界面标题的运行时读数——window_text 是区间串
             // （如「近5年」），不是窗体 Text；dist 与源码脱节时源码文本断言抓不到。
             // 纯新增调试输出字段，不改界面行为/数据格式/版本号。

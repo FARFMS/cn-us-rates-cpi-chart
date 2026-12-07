@@ -241,7 +241,7 @@ namespace CnUs
     /// 整体预算截止（deadline，独审 M-4：慢滴流响应也不能无限拖）。</summary>
     internal static class HttpFetch
     {
-        public const string UserAgent = "CnUsRatesCPIChart/1.2";   // 只带程序名与版本，不带本机信息（A10：随 §11 第 3 批同步 1.2）
+        public const string UserAgent = "CnUsRatesCPIChart/1.2.1";   // 只带程序名与版本，不带本机信息（A10：随 §11.9 修复批同步 1.2.1）
         public const int MaxResponseBytes = 2 * 1024 * 1024;       // 单响应上限 2MB
         public const int ResponseHeaderTimeoutMs = 15000;          // 连接+响应头（≥5s 连接 + 10s 读取预算）
         public const int StreamReadTimeoutMs = 10000;              // 响应流单次读

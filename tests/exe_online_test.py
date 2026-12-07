@@ -1294,9 +1294,9 @@ def step_sz_success(rep, srv):
                and len(srv.hits) == 0)
     ok = ok and restart
     # A10/D1-16：请求头——所有请求（查提交号 + 月度两件套 + 指数两件套）都带
-    # CnUsRatesCPIChart/1.2，且不带其他内容
+    # CnUsRatesCPIChart/1.2.1，且不带其他内容
     uas = set(srv.user_agents)
-    ua_ok = uas == {"CnUsRatesCPIChart/1.2"} and len(srv.user_agents) >= 5
+    ua_ok = uas == {"CnUsRatesCPIChart/1.2.1"} and len(srv.user_agents) >= 5
     ok = ok and ua_ok
     rep["sz_success"] = {
         "index_status": idx["update_status"], "status_kind": idx["update_status_kind"],

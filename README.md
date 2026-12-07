@@ -107,14 +107,15 @@ uv run --with openpyxl --with pywin32 python scripts/build_exe.py
 # build_exe 只读现成 .ico，常规重建不带 Pillow）
 uv run --with pillow python scripts/make_icon.py
 
-# exe 离线自测（23 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
-# 程序集、无污染、一条命令重建等价、改名属性、文件属性版本号 1.2.0.0、exe 图标、
+# exe 离线自测（24 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
+# 程序集、无污染、一条命令重建等价、改名属性、文件属性版本号 1.2.1.0、exe 图标、
 # 窗口图标（form_icon 指纹 = 观澜.ico 整文件，标题栏/任务栏/Alt+Tab §10）、
 # 截图像素、几何（五张读数卡不重叠）、三段回归；§11 起：深证成指内置日线
 # （含整文件 sha256——index.csv_sha256 / builtin_csv_sha256——与关键日点位）、
 # 横坐标独立公式与抽稀纵向包络（M2）、曲线像素多区间多交易日（M5）、
 # 缩放比例（夹紧/回退/持久化）、读数卡与悬停、截图像素证据与绘制耗时、
-# 五条变异逐个注入-还原）
+# 六条变异逐个注入-还原；§11.9 起：缩放比例下拉框经真实界面控件路径
+# （Win32 消息驱动真实窗口，点选/键盘/手输/Tab 四路径 + 重启回显）
 uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
 
 # exe 联网自测（34 步：127.0.0.1 模拟服务覆盖成功/退回/坏数据/超时/预算/

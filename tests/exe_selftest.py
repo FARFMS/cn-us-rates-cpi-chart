@@ -33,9 +33,9 @@
          文件属性（产品名称/文件说明/原始文件名，PowerShell 读数）、窗口标题、
          界面左上标题、命令行用法头都写「观澜」；T3 默认数据目录名保持
          `中美利率与CPI四曲线` 不变（源码核对）
-    E1-13（REQUIREMENTS §8 U6；§11 S7 升 1.2.0.0）exe 文件属性：
-         FileVersion / ProductVersion == 1.2.0.0（app/AssemblyInfo.cs 三特性同设，
-         与程序内「观澜 1.2」一致）
+    E1-13（REQUIREMENTS §8 U6；§11.9 升 1.2.1.0）exe 文件属性：
+         FileVersion / ProductVersion == 1.2.1.0（app/AssemblyInfo.cs 三特性同设，
+         与程序内「观澜 1.2.1」一致）
     E1-14（REQUIREMENTS §9 V1）exe 图标：PowerShell + System.Drawing 提取
          [Icon]::ExtractAssociatedIcon(exe) 非空且 32×32；与 app/观澜.ico 的
          32 档逐点比对（1024 点全比，容忍度 0）。ico 参照用纯 stdlib 解码
@@ -95,9 +95,23 @@
     E1-23（M2-b，§11.7 独审遗留）抽稀后的纵向包络断言：同一像素列的纵向跨度
          不因抽稀变小——逐列比期望跨度（独立复算 yMin/yMax，含 M1 的对齐前
          步长语义）与截图中实际第五色像素的跨度，容差 5px
+    E1-24（§11.9 用户实测反馈，2026-12-07）缩放比例下拉框走**真实界面控件
+         路径**：启动真实窗口（--data-dir 临时目录 + --test-endpoint 127.0.0.1:1
+         保持离线），ctypes Win32 消息按真实点选/按键顺序驱动——(a) 鼠标点选
+         （CB_SHOWDROPDOWN + ComboLBox 上 WM_MOUSEMOVE/LBUTTONDOWN/LBUTTONUP）、
+         (b) 键盘（F4 开 + 方向键 + 回车）、(c) 手输+回车、(d) 手输+Tab；断言
+         框内文字、ui_settings.txt 字节、绘图区像素差（chart 子控件 PrintWindow
+         前后比对）三件套；另断言越界夹紧、非法输入回退+提示行、重启恢复回显
+         （顺带覆盖 1.2.0.0 的两个隐藏缺陷：SelectionChangeCommitted 时 Text 是
+         旧值导致点选无效；非快捷档记住值在句柄创建时回显丢失）。
     E1-12 的窗口/界面标题断言随 §11.7 更名为「观澜 · 中美利率与 CPI + 深证成指」
     E1-17 增加 M3 用例：ui_settings.txt 写不进时缩放提示行说明「未能记住」
          （dump 的 scale_hint），内存值继续生效
+    E1-21 变异 ⑥（§11.9）：SelectionChangeCommitted 退回读编辑框旧文本 →
+         E1-24 变红（a 鼠标点选用例），其余仍绿；变异③（默认倍率改 1/100）也让
+         E1-24 红（基线默认档断言）；变异①（不画指数曲线）不影响 E1-24——
+         EnsureYRange 仍把 收盘×k 计入纵轴，比例变化照样重排网格与四条曲线，
+         像素断言仍大变（实测保持绿）
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -107,6 +121,8 @@
 from __future__ import annotations
 
 import calendar
+import ctypes
+import ctypes.wintypes
 import datetime as dt
 import hashlib
 import json
@@ -117,6 +133,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import winreg
 import zlib
 
@@ -684,7 +701,7 @@ def step_rename(rep):
     st = dump([], d)
     exe_field = st["exe"]
     detail["dump_exe_field"] = exe_field
-    ok = exe_field.startswith("观澜 ") and "1.2（第3段·深证成指）" in exe_field
+    ok = exe_field.startswith("观澜 ") and "1.2.1（第3段·深证成指）" in exe_field
 
     # 独审（测试覆盖缺口2）：窗口/界面标题从已构建 exe 运行时读回——
     # window_text 是区间串（如「近5年」）不是窗体 Text，dist 与源码脱节时
@@ -764,8 +781,8 @@ def step_rename(rep):
 
 # ---------------------------------------------------------------- 文件属性版本号（§8 U6）
 def step_version(rep):
-    """E1-13（§8 U6；§11 S7 升版）：exe 文件属性 FileVersion / ProductVersion ==
-    1.2.0.0，与程序内「观澜 1.2」（dump-state 的 exe 字段）一致。"""
+    """E1-13（§8 U6；§11.9 升版）：exe 文件属性 FileVersion / ProductVersion ==
+    1.2.1.0，与程序内「观澜 1.2.1」（dump-state 的 exe 字段）一致。"""
     cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
            "$vi=(Get-Item -LiteralPath '%s').VersionInfo; "
            "[ordered]@{FileVersion=$vi.FileVersion;ProductVersion=$vi.ProductVersion} | ConvertTo-Json"
@@ -780,8 +797,8 @@ def step_version(rep):
     if not isinstance(vi, dict):
         vi = {"raw": str(vi)}
     ok = (p.returncode == 0
-          and vi.get("FileVersion") == "1.2.0.0"
-          and vi.get("ProductVersion") == "1.2.0.0")
+          and vi.get("FileVersion") == "1.2.1.0"
+          and vi.get("ProductVersion") == "1.2.1.0")
     rep["version"] = vi | {"PASS": ok}
     return ok
 
@@ -1778,6 +1795,443 @@ def step_index_envelope(rep):
     return ok
 
 
+# ---------------------------------------------------------------- 真实界面驱动（E1-24，§11.9）
+# §11.9 用户实测（2026-12-07）：「缩放比例的下拉框点了切换，不会有效切换……下拉框
+# 就是无效的」。根因在界面事件链路上：E1-17 全部经 --index-scale 命令行进入
+#（ApplyOptions→SetIndexScale），测不到下拉框事件。本节用 ctypes Win32 消息按
+# 真实点选/按键的消息顺序驱动 dist/观澜.exe 的真实窗口：
+#   - ComboBox 原生类名 WindowsForms10.COMBOBOX.app.*（可编辑样式，焦点在 Edit
+#     子控件上；「预设」是 DropDownList 样式、无 Edit 子控件——据此定位）；
+#   - 鼠标点选：CB_SHOWDROPDOWN 打开列表，ComboLBox 上按系统真实点选顺序发
+#     WM_MOUSEMOVE → WM_LBUTTONDOWN(MK_LBUTTON) → WM_LBUTTONUP；
+#   - 键盘：WM_KEYDOWN/WM_KEYUP（F4 开列表、VK_UP/VK_DOWN 移动、VK_RETURN 提交）；
+#   - 手输：逐字符 WM_KEYDOWN/WM_CHAR/WM_KEYUP 打进 Edit 子控件。
+# 断言三件套：框内文字、数据目录 ui_settings.txt 字节、绘图区像素差
+#（PrintWindow 截图前后比对）。
+_U32 = ctypes.windll.user32
+_K32 = ctypes.windll.kernel32
+_G32 = ctypes.windll.gdi32
+_WT = ctypes.wintypes
+
+
+class _UiRect(ctypes.Structure):
+    _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long),
+                ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+
+def _ui_text(hwnd):
+    n = _U32.SendMessageW(hwnd, 0x000E, 0, 0)          # WM_GETTEXTLENGTH
+    buf = ctypes.create_unicode_buffer(n + 1)
+    _U32.SendMessageW(hwnd, 0x000D, n + 1, buf)        # WM_GETTEXT
+    return buf.value
+
+
+def _ui_enum_children(hwnd):
+    """(hwnd, 类名, 文字, 宽, 高) 列表（递归全部子孙）。"""
+    out = []
+
+    @ctypes.WINFUNCTYPE(ctypes.c_bool, _WT.HWND, _WT.LPARAM)
+    def _cb(h, _lp):
+        cls = ctypes.create_unicode_buffer(64)
+        _U32.GetClassNameW(h, cls, 64)
+        r = _UiRect()
+        _U32.GetWindowRect(h, ctypes.byref(r))
+        out.append((h, cls.value, _ui_text(h), r.right - r.left, r.bottom - r.top))
+        return True
+
+    _U32.EnumChildWindows(hwnd, _cb, 0)
+    return out
+
+
+def _ui_capture(hwnd):
+    """PrintWindow 客户区截图 → (w, h, 32bpp BGRA 字节)；失败返回 None 数据。"""
+    r = _UiRect()
+    _U32.GetClientRect(hwnd, ctypes.byref(r))
+    w, h = r.right, r.bottom
+    if w <= 0 or h <= 0:
+        return (0, 0, None)
+
+    class _BIH(ctypes.Structure):
+        _fields_ = [("biSize", ctypes.c_uint32), ("biWidth", ctypes.c_int32),
+                    ("biHeight", ctypes.c_int32), ("biPlanes", ctypes.c_uint16),
+                    ("biBitCount", ctypes.c_uint16), ("biCompression", ctypes.c_uint32),
+                    ("biSizeImage", ctypes.c_uint32), ("biXPelsPerMeter", ctypes.c_int32),
+                    ("biYPelsPerMeter", ctypes.c_int32), ("biClrUsed", ctypes.c_uint32),
+                    ("biClrImportant", ctypes.c_uint32)]
+
+    hdc_scr = _U32.GetDC(0)
+    hdc = _G32.CreateCompatibleDC(hdc_scr)
+    hbmp = _G32.CreateCompatibleBitmap(hdc_scr, w, h)
+    _G32.SelectObject(hdc, hbmp)
+    ok = _U32.PrintWindow(hwnd, hdc, 1 | 2)            # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+    bih = _BIH()
+    bih.biSize = ctypes.sizeof(_BIH)
+    bih.biWidth = w
+    bih.biHeight = -h
+    bih.biPlanes = 1
+    bih.biBitCount = 32
+    buf = ctypes.create_string_buffer(w * 4 * h)
+    got = _G32.GetDIBits(hdc, hbmp, 0, h, buf, ctypes.byref(bih), 0)
+    _U32.ReleaseDC(0, hdc_scr)
+    _G32.DeleteObject(hbmp)
+    _G32.DeleteDC(hdc)
+    if not ok or got != h:
+        return (w, h, None)
+    return (w, h, buf.raw[: w * 4 * h])
+
+
+def _ui_region_diff(cap1, cap2, region):
+    """两幅截图在 region(x, y, w, h) 内的逐像素差异数（先按行比较加速）。"""
+    w1, h1, b1 = cap1
+    w2, h2, b2 = cap2
+    if b1 is None or b2 is None or (w1, h1) != (w2, h2):
+        return None
+    x, y, rw, rh = region
+    rowb = w1 * 4
+    diff = 0
+    for yy in range(y, min(y + rh, h1)):
+        s = yy * rowb + x * 4
+        e = s + rw * 4
+        seg1, seg2 = b1[s:e], b2[s:e]
+        if seg1 == seg2:
+            continue
+        for i in range(0, len(seg1), 4):
+            if seg1[i:i + 4] != seg2[i:i + 4]:
+                diff += 1
+    return diff
+
+
+def _ui_set_dpi_aware():
+    """驱动进程设为 DPI 感知。观澜 exe 是 PerMonitorV2（本机 120dpi/125%）；DPI
+    不感知的发送方，其鼠标消息坐标会被系统按 96→实际 DPI 缩放（实测 ×1.25），
+    「点 1/100」实际落在「1/1000」（当前项）上——列表被当成点在原项关闭、
+    什么都不变，复现不出真实点选。已设过/失败均无害（幂等）。"""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            _U32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+class _UiScaleDriver:
+    """dist/观澜.exe 真实窗口 + 缩放比例下拉框的消息驱动（E1-24 专用）。"""
+
+    TITLE = "观澜 · 中美利率与 CPI + 深证成指"
+    CB_SHOWDROPDOWN = 0x014F
+    CB_GETDROPPEDSTATE = 0x0157
+    CB_GETCURSEL = 0x0147
+    LB_GETCURSEL = 0x0188
+    LB_GETITEMRECT = 0x0198
+    LB_GETTEXT = 0x0189
+    LB_GETCOUNT = 0x018B
+    QUICK = ["1/1", "1/10", "1/100", "1/1000", "1/10000"]
+
+    def __init__(self, data_dir):
+        _ui_set_dpi_aware()
+        self.data_dir = data_dir
+        self.p = subprocess.Popen(
+            [EXE, "--data-dir", data_dir, "--test-endpoint", "http://127.0.0.1:1"],
+            cwd=PROJ)
+        self.hwnd = self._wait_window(20.0)
+        if self.hwnd is None:
+            raise RuntimeError("20 秒内未出现主窗口")
+        # 启动后台自动检查（--test-endpoint 连 127.0.0.1:1 即拒）落定，免得状态行
+        # 与刷新节奏进入截图比对（最多 20s，超时也继续）
+        deadline = time.time() + 20.0
+        while time.time() < deadline:
+            kids = _ui_enum_children(self.hwnd)
+            if not any("正在更新" in (t or "") for _h, _c, t, _w, _hh in kids):
+                break
+            time.sleep(0.5)
+        kids = _ui_enum_children(self.hwnd)
+        # 缩放比例下拉 = 带 Edit 子控件的可编辑组合框（「预设」是 DropDownList、
+        # 无 Edit 子控件——据此区分两个组合框）
+        self.combo = None
+        for h, cls, t, _w, _hh in kids:
+            if "COMBOBOX" not in cls.upper():
+                continue
+            if _U32.FindWindowExW(h, None, "Edit", None):
+                self.combo = h
+                break
+        if self.combo is None:
+            raise RuntimeError("找不到缩放比例下拉框（可编辑组合框）")
+        self.edit = _U32.FindWindowExW(self.combo, None, "Edit", None)
+        # 图表 = 面积最大的子控件（自定义 Control，约 1148×428）
+        self.chart = max(kids, key=lambda c: c[3] * c[4])[0]
+        time.sleep(0.5)
+
+    # ---- 基础 ----
+    def _wait_window(self, timeout):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            found = []
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, _WT.HWND, _WT.LPARAM)
+            def _cb(h, _lp):
+                if _U32.IsWindowVisible(h) and _ui_text(h) == self.TITLE:
+                    found.append(h)
+                return True
+
+            _U32.EnumWindows(_cb, 0)
+            for h in found:
+                pid = _WT.DWORD()
+                _U32.GetWindowThreadProcessId(h, ctypes.byref(pid))
+                if pid.value == self.p.pid:
+                    return h
+            time.sleep(0.2)
+        return None
+
+    def snapshot(self):
+        sp = os.path.join(self.data_dir, "ui_settings.txt")
+        return {"combo_text": _ui_text(self.combo),
+                "sel_index": _U32.SendMessageW(self.combo, self.CB_GETCURSEL, 0, 0),
+                "dropped": _U32.SendMessageW(self.combo, self.CB_GETDROPPEDSTATE, 0, 0),
+                "settings": open(sp, "rb").read() if os.path.exists(sp) else None}
+
+    def capture(self):
+        # 直接截图表子控件的客户区（对主窗 PrintWindow 实测会整体纵向偏移约
+        # 64px——截到的“图表区”会混入按钮行的提示行文本，故截子控件本身）
+        return _ui_capture(self.chart)
+
+    def chart_diff(self, cap1, cap2):
+        w, h = cap1[0], cap1[1]
+        return _ui_region_diff(cap1, cap2, (0, 0, w, h))
+
+    def stable_capture(self, timeout=4.0):
+        """连续两次截图一致才返回（排除物理鼠标悬停等噪声；超时返回最后一幅）。"""
+        cap = self.capture()
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            time.sleep(0.25)
+            cap2 = self.capture()
+            if self.chart_diff(cap, cap2) == 0:
+                return cap2
+            cap = cap2
+        return cap
+
+    def hint_texts(self):
+        return [t for _h, cls, t, _w, _hh in _ui_enum_children(self.hwnd)
+                if "STATIC" in cls.upper() and t]
+
+    def focus(self, hwnd):
+        our = _K32.GetCurrentThreadId()
+        fg = _U32.GetForegroundWindow()
+        fg_tid = _U32.GetWindowThreadProcessId(fg, None) if fg else 0
+        tgt_tid = _U32.GetWindowThreadProcessId(hwnd, None)
+        att = []
+        for tid in {fg_tid, tgt_tid}:
+            if tid and tid != our and _U32.AttachThreadInput(our, tid, True):
+                att.append(tid)
+        try:
+            _U32.SetForegroundWindow(self.hwnd)
+            _U32.SetFocus(hwnd)
+            ok = _U32.GetFocus() == hwnd
+        finally:
+            for tid in att:
+                _U32.AttachThreadInput(our, tid, False)
+        return ok
+
+    def _key(self, hwnd, vk, char=False):
+        _U32.SendMessageW(hwnd, 0x0100, vk, 0)          # WM_KEYDOWN
+        if char:
+            _U32.SendMessageW(hwnd, 0x0102, vk, 0)      # WM_CHAR
+        _U32.SendMessageW(hwnd, 0x0101, vk, 0)          # WM_KEYUP
+
+    def _find_listbox(self, timeout=3.0):
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            found = []
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, _WT.HWND, _WT.LPARAM)
+            def _cb(h, _lp):
+                cls = ctypes.create_unicode_buffer(32)
+                _U32.GetClassNameW(h, cls, 32)
+                if cls.value == "ComboLBox" and _U32.IsWindowVisible(h):
+                    found.append(h)
+                return True
+
+            _U32.EnumWindows(_cb, 0)
+            if found:
+                return found[0]
+            time.sleep(0.05)
+        return None
+
+    # ---- 四条用户路径 ----
+    def click_quick_item(self, item):
+        """(a) 鼠标点选：打开列表后在 ComboLBox 上按真实点选消息顺序点该项。"""
+        _U32.SendMessageW(self.combo, self.CB_SHOWDROPDOWN, 1, 0)
+        time.sleep(0.3)
+        lb = self._find_listbox()
+        if not lb:
+            return {"opened": False}
+        n = _U32.SendMessageW(lb, self.LB_GETCOUNT, 0, 0)
+        idx = None
+        for i in range(n):
+            buf = ctypes.create_unicode_buffer(64)
+            _U32.SendMessageW(lb, self.LB_GETTEXT, i, buf)
+            if buf.value == item:
+                idx = i
+                break
+        if idx is None:
+            _U32.SendMessageW(self.combo, self.CB_SHOWDROPDOWN, 0, 0)
+            return {"opened": True, "item_found": False}
+        rc = _UiRect()
+        _U32.SendMessageW(lb, self.LB_GETITEMRECT, idx, ctypes.byref(rc))
+        lp = ((rc.top + rc.bottom) // 2) * 0x10000 + ((rc.left + rc.right) // 2)
+        _U32.SendMessageW(lb, 0x0200, 0, lp)            # WM_MOUSEMOVE
+        _U32.SendMessageW(lb, 0x0201, 1, lp)            # WM_LBUTTONDOWN（MK_LBUTTON）
+        _U32.SendMessageW(lb, 0x0202, 0, lp)            # WM_LBUTTONUP
+        time.sleep(0.4)
+        return {"opened": True, "item_found": True, "index": idx}
+
+    def keyboard_select(self, item):
+        """(b) 键盘：F4 点开列表 → 方向键移动（取更近方向，编辑框文字随每步更新）
+        → 回车。回车打给 ComboLBox：展开的列表持有提交状态，这是原生组合框
+        「回车=提交并收起」的处理位置（打给 Edit 实测不会触发原生提交）。"""
+        self.focus(self.combo)
+        self._key(self.combo, 0x73)                     # F4：开列表
+        time.sleep(0.3)
+        cur = _U32.SendMessageW(self.combo, self.CB_GETCURSEL, 0, 0)
+        want = self.QUICK.index(item)
+        ups = (cur - want) % len(self.QUICK)
+        downs = (want - cur) % len(self.QUICK)
+        vk = 0x26 if ups <= downs else 0x28
+        for _ in range(min(ups, downs)):
+            self._key(self.combo, vk)
+            time.sleep(0.1)
+        lb = self._find_listbox()
+        if lb:
+            self._key(lb, 0x0D)                         # VK_RETURN → 原生提交并收起
+        else:
+            self._key(self.edit, 0x0D)
+        time.sleep(0.4)
+        return {"steps": min(ups, downs), "vk": hex(vk), "enter_to": "listbox" if lb else "edit"}
+
+    def type_and_enter(self, text):
+        """(c) 手输一个值后回车。"""
+        typed = self._type_text(text)
+        self._key(self.edit, 0x0D)                      # VK_RETURN
+        time.sleep(0.4)
+        return {"typed": typed}
+
+    def type_and_tab(self, text):
+        """(d) 手输一个值后 Tab 切走焦点（触发 Validated）。"""
+        typed = self._type_text(text)
+        self._key(self.edit, 0x09)                      # VK_TAB
+        time.sleep(0.4)
+        return {"typed": typed}
+
+    def _type_text(self, text):
+        """逐字符 WM_KEYDOWN/WM_CHAR/WM_KEYUP 打进 Edit。清空现有内容用
+        EM_SETSEL 全选 + 退格（真实用户的「选中替换」；裸退格在 SetIndexScale
+        回显后的光标状态下实测偶发删不动，兜底再逐字符退格）。"""
+        self.focus(self.edit)
+        _U32.SendMessageW(self.edit, 0x00B1, 0, -1)      # EM_SETSEL 全选
+        self._key(self.edit, 0x08, char=True)           # VK_BACK 删除选区
+        for _ in range(24):
+            cur = _ui_text(self.edit)
+            if not cur:
+                break
+            self._key(self.edit, 0x08, char=True)
+        for ch in text:
+            self._key(self.edit, ord(ch), char=True)
+        return _ui_text(self.edit)
+
+    def close(self):
+        _U32.PostMessageW(self.hwnd, 0x0010, 0, 0)      # WM_CLOSE
+        try:
+            self.p.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            self.p.kill()
+            self.p.wait()
+        return self.p.returncode
+
+
+def step_index_scale_ui(rep):
+    """E1-24（§11.9 用户实测反馈）：缩放比例下拉框走**真实界面控件路径**——
+    启动真实窗口，Win32 消息按真实点选/按键顺序驱动四条用户路径：
+    (a) 鼠标点开下拉、点选一项；(b) 键盘：点开后方向键移动、回车；
+    (c) 手输一个值后回车；(d) 手输一个值后 Tab 切走焦点。
+    每条路径断言三件事：框内文字（规范化文案）、ui_settings.txt 写出/保持的
+    字节、图表绘图区像素变化（非法输入则断言不变）。另断言：越界夹紧（输 2 →
+    1/1）、非法输入回退上一个有效值且非模态提示行说明、重启（真实窗口）恢复
+    记住的值。覆盖 1.2.0.0「点了切换无效」的缺陷面（SelectionChangeCommitted
+    时 Text 仍是旧值）——E1-17 的命令行路径测不到，E1-21 变异⑥证明变红。"""
+    per = {}
+    ok = True
+    d = mkdata()
+    drv = None
+    try:
+        try:
+            drv = _UiScaleDriver(d)
+        except Exception as e:
+            rep["index_scale_ui"] = {"launch_error": repr(e), "PASS": False}
+            return False
+        assert drv is not None
+        base = drv.snapshot()
+        per["baseline"] = base
+        ok = ok and base["combo_text"] == "1/1000" and base["settings"] is None
+
+        def run(name, drive, want_text, want_settings, want_sel=None,
+                 want_change=True):
+            nonlocal ok
+            before = drv.snapshot()
+            cap1 = drv.stable_capture()
+            info = drive()
+            cap2 = drv.stable_capture()
+            after = drv.snapshot()
+            diff = drv.chart_diff(cap1, cap2)
+            case = {"before": before["combo_text"], "info": info, "after": after,
+                    "chart_pixel_diff": diff,
+                    "want": {"text": want_text, "settings": want_settings,
+                             "sel": want_sel, "change": want_change}}
+            c_ok = after["combo_text"] == want_text and diff is not None \
+                and (diff > 2000 if want_change else diff <= 2000)
+            if want_settings is not None:
+                c_ok = c_ok and after["settings"] == want_settings
+            else:
+                c_ok = c_ok and after["settings"] == before["settings"]
+            if want_sel is not None:
+                c_ok = c_ok and after["sel_index"] == want_sel
+            case["PASS"] = bool(c_ok)
+            per[name] = case
+            ok = ok and c_ok
+            return case
+
+        run("a_mouse_click_1_100", lambda: drv.click_quick_item("1/100"),
+            "1/100", b"index_scale=1/100\r\n", want_sel=2)
+        run("b_keyboard_1_10", lambda: drv.keyboard_select("1/10"),
+            "1/10", b"index_scale=1/10\r\n")
+        run("c_type_1_250_enter", lambda: drv.type_and_enter("1/250"),
+            "1/250", b"index_scale=1/250\r\n")
+        run("c2_type_2_clamped", lambda: drv.type_and_enter("2"),
+            "1/1", b"index_scale=1/1\r\n")
+        run("d_type_0_0004_tab", lambda: drv.type_and_tab("0.0004"),
+            "1/2500", b"index_scale=1/2500\r\n")
+        run("e_type_abc_invalid", lambda: drv.type_and_enter("abc"),
+            "1/2500", None, want_change=False)
+        # 非法输入的非模态提示行（按钮行左侧，平时为空）
+        hints = [t for t in drv.hint_texts() if "无法识别" in t]
+        per["invalid_hint"] = hints
+        ok = ok and len(hints) == 1 and "abc" in hints[0]
+        # 记住设置：同一数据目录重新启动真实窗口 → 恢复 1/2500
+        drv.close()
+        drv = _UiScaleDriver(d)
+        snap = drv.snapshot()
+        per["restart_ui"] = {"combo_text": snap["combo_text"],
+                             "settings": snap["settings"]}
+        ok = ok and snap["combo_text"] == "1/2500" \
+            and snap["settings"] == b"index_scale=1/2500\r\n"
+    finally:
+        if drv is not None:
+            drv.close()
+        shutil.rmtree(d, ignore_errors=True)
+    rep["index_scale_ui"] = per | {"PASS": ok}
+    return ok
+
+
 # ---------------------------------------------------------------- 变异（E1-21）
 _MUTATIONS = [
     {
@@ -1811,7 +2265,7 @@ _MUTATIONS = [
         "edits": [("app/UiUtil.cs",
                    "        public const double Default = 1.0 / 1000.0;",
                    "        public const double Default = 1.0 / 100.0;   // 变异③：默认倍率改 1/100")],
-        "expect_red": ["index_scale"],
+        "expect_red": ["index_scale", "index_scale_ui"],
     },
     {
         # M2（§11.7 独审遗留）变异④：横坐标整体偏移一天——上批的像素断言盒子取自
@@ -1845,10 +2299,22 @@ _MUTATIONS = [
                    "        }")],
         "expect_red": ["index_envelope"],
     },
+    {
+        # §11.9 变异⑥：撤销「下拉点选提交读提交项」的修复——SelectionChangeCommitted
+        # 退回读编辑框旧文本（1.2.0.0 用户实测「下拉点选无效」的根因复刻）。新的
+        # index_scale_ui 步骤经真实界面控件路径，鼠标点选用例必红；E1-17 命令行
+        # 路径测不到、仍绿——正好证明该步骤测的是界面链路。
+        "name": "mut6_scale_ui_stale_text",
+        "desc": "下拉点选提交读回旧文本（撤销 §11.9 修复：SelectionChangeCommitted 不读提交项）",
+        "edits": [("app/MainForm.cs",
+                   "ApplyScaleFromUi(true); };",
+                   "ApplyScaleFromUi(false); };   // 变异⑥：点选提交读旧文本")],
+        "expect_red": ["index_scale_ui"],
+    },
 ]
 
 _MUTATION_STEPS = ["index_builtin", "index_scale", "index_card_hover", "index_pixels",
-                   "index_xformula", "index_envelope"]
+                   "index_xformula", "index_envelope", "index_scale_ui"]
 
 
 def _run_selftest_subset():
@@ -2163,6 +2629,9 @@ def main() -> int:
         results.append(("index_xformula", step_index_xformula(rep["steps"])))
     if want("index_envelope"):
         results.append(("index_envelope", step_index_envelope(rep["steps"])))
+    # §11.9：缩放比例下拉框走真实界面控件路径（用户实测缺陷的回归测试）
+    if want("index_scale_ui"):
+        results.append(("index_scale_ui", step_index_scale_ui(rep["steps"])))
 
     shot_ok, st_ref = True, None
     if want("screenshots"):
