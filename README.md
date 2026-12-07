@@ -1,4 +1,4 @@
-# 观澜 · 中美利率与 CPI 四曲线（exe 单文件程序 + Excel 工作簿）
+# 观澜 · 中美利率与 CPI + 深证成指（exe 单文件程序 + Excel 工作簿）
 
 一个**双击即用**的 Windows 小程序「观澜」（`dist/观澜.exe`，带观澜图标）：1990-01 至今
 中国利率 / 中国 CPI 同比 / 美国联邦基金利率 / 美国 CPI 同比四组月度数据，以时间为
@@ -46,7 +46,8 @@
 ## 更新机制（程序只访问两个主机）
 
 程序本身不直连任何发布机构。本仓库（私有）的 GitHub Actions 工作流 update-snapshot
-跑取数脚本，比对后把数据快照（data.csv + meta.json + README）推送到**公开**快照仓库
+跑取数脚本，比对后把数据快照（data.csv + meta.json + sz_index_daily.csv +
+sz_meta.json + README）推送到**公开**快照仓库
 `FARFMS/cn-us-rates-cpi-data`（只有数据与来源说明，无代码无凭据）。exe 联网更新时只访问：
 
 - `api.github.com`（查快照仓库最新提交号；失败时退回按分支名取）
@@ -71,9 +72,10 @@
 Run workflow 手动触发一次即可。
 
 下载的快照经逐项校验（表头、逐月连续、数值、sha256、不早于当前数据）后存在用户数据
-目录 `%LOCALAPPDATA%\中美利率与CPI四曲线`（`online_data.csv` / `online_meta.json`；
-目录名沿用旧名，新旧版共用一份数据，升级不用迁移；目录不存在时会在首次成功更新时
-自动创建，全新电脑开箱即用），坏快照一律拒绝并保留现有数据。
+目录 `%LOCALAPPDATA%\中美利率与CPI四曲线`（`online_data.csv` / `online_meta.json` /
+`online_sz_index.csv` / `online_sz_meta.json`——四条月度曲线与深证成指各自独立校验、
+各自落盘，任一部分坏快照只拒绝那部分并保留现有数据；目录名沿用旧名，新旧版共用一份
+数据，升级不用迁移；目录不存在时会在首次成功更新时自动创建，全新电脑开箱即用）。
 
 ### 状态行各类结果的含义
 
@@ -88,6 +90,9 @@ Run workflow 手动触发一次即可。
 | 更新失败：新数据已取到，但没能写入本机的数据文件夹（…），已保留现有数据 | 数据目录写不进去（无权限、被占用等）——鼠标悬停状态行可看数据目录完整路径与系统原因，现有数据不受影响 |
 | 本次快照：美国数据源（FRED/BLS）当时未取到，沿用既有数据 | 快照可用，但生成时美国一侧取数失败（哪一家会写明）；数据照常使用 |
 | 本地快照已损坏（…），已改用内置数据 | 上次下载的快照文件坏了——启动时忽略它，联网成功后自愈 |
+| 深证成指已更新到 … / 已是最新（截至 …） | 指数日线部分的独立结果（状态行分部分说明，与四条月度曲线互不影响）；脚注「数据截至 …（联网更新/内置）」可见当前生效来源 |
+| 深证成指本次未能更新：…，已保留现有数据（截至 …） | 指数快照坏（校验不过、末日回退、疑似截断等）——只拒绝指数部分，现有指数与月度更新都不受影响 |
+| 本次深证成指快照：来源方当时未取到新数据，沿用上一版 | sz_meta.json 的 ok=false——文件仍是上一版有效数据，照常校验采纳 |
 | 用户数据第 N 行格式不对，已忽略 | 手工补录文件里有坏行——好行不受影响 |
 
 失败与降级类状态行用暖色显示（正常态为灰色说明色）。
@@ -102,19 +107,25 @@ uv run --with openpyxl --with pywin32 python scripts/build_exe.py
 # build_exe 只读现成 .ico，常规重建不带 Pillow）
 uv run --with pillow python scripts/make_icon.py
 
-# exe 离线自测（21 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
+# exe 离线自测（23 步：内置数据逐值、补录、显隐、窗口、自定义区间默认跟随、
 # 程序集、无污染、一条命令重建等价、改名属性、文件属性版本号 1.2.0.0、exe 图标、
 # 窗口图标（form_icon 指纹 = 观澜.ico 整文件，标题栏/任务栏/Alt+Tab §10）、
-# 截图像素、几何、三段回归；§11 起：深证成指内置日线（含整文件 sha256 与关键日
-# 点位）、缩放比例（夹紧/回退/持久化）、读数卡与悬停、截图像素证据与绘制耗时、
-# 三条变异逐个注入-还原）
+# 截图像素、几何（五张读数卡不重叠）、三段回归；§11 起：深证成指内置日线
+# （含整文件 sha256——index.csv_sha256 / builtin_csv_sha256——与关键日点位）、
+# 横坐标独立公式与抽稀纵向包络（M2）、曲线像素多区间多交易日（M5）、
+# 缩放比例（夹紧/回退/持久化）、读数卡与悬停、截图像素证据与绘制耗时、
+# 五条变异逐个注入-还原）
 uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
 
-# exe 联网自测（18 步：127.0.0.1 模拟服务覆盖成功/退回/坏数据/超时/预算/
-# 恢复内置/损坏自愈/全新目录首更/写不进去等 + 真实联网冒烟双态断言）
+# exe 联网自测（34 步：127.0.0.1 模拟服务覆盖成功/退回/坏数据/超时/预算/
+# 恢复内置/损坏自愈/全新目录首更/写不进去等；深证成指部分：正常更新、坏内容
+# 逐项拒收（含 BOM、rows 非整数、深嵌套）、末日回退、末日相等、首部/行数
+# 疑似截断、缺文件、ok=false、两部分拆分成败、只更新指数时月度文件不动、
+# 本地损坏回退、UserAgent、最小窗与 96/120/144 DPI 布局、截图；十条变异逐个
+# 注入-还原 + 真实联网冒烟双态断言）
 uv run --with openpyxl --with pywin32 python tests/exe_online_test.py
 
-# 生成快照三件套（Actions 同一脚本；--check 只自检不写文件）
+# 生成快照五件套（Actions 同一脚本；--check 只自检不写文件）
 python scripts/build_snapshot.py --check
 
 # 服务器端定时触发脚本的离线自测（纯标准库，不联网）
@@ -141,8 +152,9 @@ dist/观澜.exe                     成品程序（单文件）
 app/*.cs                       C# 5 / .NET 4.8 源码（零 NuGet；OnlineUpdate.cs 为联网更新）
 scripts/build_exe.py           一条命令重建 exe
 scripts/build_workbook.py      一条命令重建工作簿
-scripts/build_snapshot.py      生成快照三件套（data.csv / meta.json / README.md）
+scripts/build_snapshot.py      生成快照五件套（data.csv / meta.json / README.md / sz_index_daily.csv / sz_meta.json）
 scripts/fetch_cn_data.py 等    取数脚本（只写 data/raw；Actions 与本地共用）
+scripts/fetch_sz_index.py      深证成指（399001）日线取数与校验（主源国证指数网全历史；写 data/raw/sz_index_399001_daily.csv；--check 联网取数后校验、不写文件；离线校验本地文件用 --file）
 .github/workflows/update-snapshot.yml  快照发布工作流（触发方式见 README「更新机制」）
 ops/trigger_snapshot.py        服务器端定时触发脚本（cron 每 4 小时调用；说明见「更新机制」）
 data/raw/*.csv                 四组月度数据（快照与 exe 内置数据同源同口径）

@@ -52,6 +52,12 @@ namespace CnUs
 
         private RectangleF _plot = RectangleF.Empty;
         private double _yMin = 0.0, _yMax = 1.0;
+        /// <summary>M1（§11.7 独审遗留）：负刻度对齐**之前**算好的网格步长。基底
+        /// f2fe2cd 在 PaintChart 里先算一次 step、对齐与刻度循环共用；上批把纵轴范围
+        /// 搬进 EnsureYRange 后 PaintChart 在对齐**后**的范围上重算，6 个自定义区间
+        /// 的网格比基底稀。恢复基底时序：EnsureYRange 对齐前算好存这里，PaintChart
+        /// 复用（yfmt 同用一个值）。</summary>
+        private double _gridStep = 1.0;
 
         public ChartControl(DataStore store)
         {
@@ -199,8 +205,9 @@ namespace CnUs
                 fRight.Alignment = StringAlignment.Far;
                 fRight.LineAlignment = StringAlignment.Center;
 
-                // 网格 + 纵轴标签
-                double step = NiceScale.Step(_yMax - _yMin, 8);
+                // 网格 + 纵轴标签（M1：复用 EnsureYRange 在负刻度对齐之前算好的步长，
+                // 不在对齐后的范围上重算——与基底 f2fe2cd 的取值时序一致）
+                double step = _gridStep;
                 // 独审修订（原负刻度对齐已并入 EnsureYRange，规则逐字不变）：
                 // 窗口内有负值时至少给出一个负刻度——把下界对齐到下一个负刻度。
                 string yfmt = step >= 0.95 ? "0" : (step >= 0.095 ? "0.0" : "0.00");
@@ -585,11 +592,16 @@ namespace CnUs
             double padv = Math.Max((vmax - vmin) * 0.06, 0.15);
             _yMin = vmin - padv;
             _yMax = vmax + padv;
+            // M1（§11.7 独审遗留）：网格步长在负刻度对齐**之前**取一次（与基底
+            // f2fe2cd 同时序：基底在 PaintChart 里对齐前算 step、对齐与刻度循环共用；
+            // PaintChart 现在复用 _gridStep，不再在对齐后重算——否则 6 个自定义区间
+            // 网格比基底稀）。
+            _gridStep = NiceScale.Step(_yMax - _yMin, 8);
             // 负刻度对齐（原内联实现的注释与规则）：窗口内有负值时至少给出一个负
             // 刻度——把下界对齐到下一个负刻度；仅当负向深度已达半个刻度以上才扩展。
             if (_yMin < 0.0)
             {
-                double step = NiceScale.Step(_yMax - _yMin, 8);
+                double step = _gridStep;
                 double firstTick = Math.Ceiling(_yMin / step) * step;
                 if (firstTick >= -1e-9 && _yMin <= firstTick - 0.5 * step)
                     _yMin = firstTick - step;

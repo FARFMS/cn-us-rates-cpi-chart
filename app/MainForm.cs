@@ -1,13 +1,15 @@
 // 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
 // MainForm.cs — 主窗口：标题、五张读数卡（§11 起第五张为深证成指）、区间预设与
 // 自定义起止、五条曲线显隐、深证成指缩放比例（可编辑下拉，1/1~1/10000 或手输）、
-// 图表、脚注（沿用工作簿文案 + §11 指数口径）、「添加数据」「更新数据（联网，
-// app/OnlineUpdate.cs）」「恢复内置数据」、联网更新状态行（非模态，按 S4 区分失败原因）。
+// 图表、脚注（沿用工作簿文案 + §11 指数口径 + A9「数据截至某日（联网更新/内置）」）、
+// 「添加数据」「更新数据（联网，app/OnlineUpdate.cs）」「恢复内置数据」、联网更新
+// 状态行（非模态，按 S4 区分失败原因；§11 起月度与指数两部分分述）。
 // 区间口径与工作簿一致：近N年=最新月-（12N-1）个月、2000年以来、全部。
 // §11：深证成指（399001 日线）为独立日线序列（app/IndexSeries.cs，内置资源
-// CnUs.SzIndexCsv）：加载失败不影响启动（无曲线、读数卡「—」、dump-state 如实
-// 报告）；缩放比例记住在 <数据目录>\ui_settings.txt（沿用 --add 的 CLI 持久化
-// 语义；无头 dump 不主动写文件）。
+// CnUs.SzIndexCsv + 联网下载的 online_sz_index.csv 二者择一生效——A8 生效规则，
+// 见 _index/_indexBuiltin 字段注释）：加载失败不影响启动（无曲线、读数卡「—」、
+// dump-state 如实报告）；联网更新采纳后整对象替换；缩放比例记住在
+// <数据目录>\ui_settings.txt（沿用 --add 的 CLI 持久化语义；无头 dump 不主动写文件）。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -31,8 +33,15 @@ namespace CnUs
         private Bitmap _measureBmp;      // 强制 DPI 时的测量画布（按该分辨率测量文字）
         private Graphics _measureG;
 
-        // §11：深证成指日线序列（内置资源；下一批联网更新会替换/延伸它）
-        private readonly IndexSeries _index;
+        // §11：深证成指日线序列。_indexBuiltin = 内置资源（基线，永不替换）；
+        // _index = 当前生效序列——A8 生效规则：本机有校验通过且末日不早于内置末日
+        // 的已下载指数（OnlineDataProvider.SzSeries，LoadFromDisk 已按 A2 校验）就
+        // 用它，否则用内置。联网更新采纳后整对象替换（第五张读数卡、曲线、悬停立即
+        // 用新序列）；「恢复内置数据」回退为 _indexBuiltin（之后再点「更新数据」能
+        // 重新取回）。_indexFromDownload 标记当前生效序列的来源（脚注与 dump 用）。
+        private readonly IndexSeries _indexBuiltin;
+        private IndexSeries _index;
+        private bool _indexFromDownload;
 
         private Label _lblTitle, _lblSubtitle, _lblPreset, _lblFrom, _lblTo, _lblWindow;
         private Label _lblFoot1, _lblFoot2, _lblFoot3, _lblCheck, _lblUpdate;
@@ -79,7 +88,7 @@ namespace CnUs
             else _dpi = _realDpi;
             _sc = _dpi / 96f;
 
-            Text = "观澜 · 中美利率与 CPI 四曲线";
+            Text = "观澜 · 中美利率与 CPI + 深证成指";
             // §10 W1：标题栏/任务栏/Alt+Tab 图标。csc /win32icon 只写 exe 文件图标
             // （资源管理器/文件属性用），Form.Icon 默认是程序集内嵌的默认窗口图标、
             // 不随它变——故把同一份 app/观澜.ico（构建期 /resource: 编入，资源名
@@ -100,10 +109,27 @@ namespace CnUs
             BackColor = Color.White;
             MinimumSize = new Size((int)(1100 * _sc), (int)(640 * _sc));
 
-            // §11：启动即加载内置日线（唯一来源；下一批联网更新再加来源）。
-            // LoadEmbedded 不抛：失败 → 空序列 + Error，界面降级（无指数曲线、
-            // 读数卡「—」、--dump-state 的 index.error 如实报告），启动不受影响。
-            _index = IndexSeries.LoadEmbedded();
+            // §11：启动即加载内置日线（基线）。LoadEmbedded 不抛：失败 → 空序列 +
+            // Error，界面降级（无指数曲线、读数卡「—」、--dump-state 的 index.error
+            // 如实报告），启动不受影响。
+            _indexBuiltin = IndexSeries.LoadEmbedded();
+            // §11 第 3 段（A8 生效规则）：本机已下载且校验通过、末日不早于内置末日
+            // 的指数（OnlineDataProvider 启动时已按 A2 校验并守此门槛）→ 用它；否则
+            // 内置。末日守门在 provider 侧做了一遍，这里再核一次（纵深防御：provider
+            // 侧判定的任何疏漏都不会让比内置旧的序列生效）。
+            IndexSeries downloaded = _online.SzSeries;
+            if (downloaded != null && downloaded.Loaded
+                && (!_indexBuiltin.Loaded
+                    || downloaded.Dates[downloaded.Count - 1] >= _indexBuiltin.Dates[_indexBuiltin.Count - 1]))
+            {
+                _index = downloaded;
+                _indexFromDownload = true;
+            }
+            else
+            {
+                _index = _indexBuiltin;
+                _indexFromDownload = false;
+            }
 
             CreateControls();
             _chart.Index = _index;
@@ -132,23 +158,30 @@ namespace CnUs
             Resize += delegate { LayoutAll(); };
         }
 
-        /// <summary>启动时的状态行：本地快照损坏（M-5，警示色）｜ 用户数据坏行 ｜
-        /// --update-now 的联网结果（无头渲染用）。</summary>
+        /// <summary>启动时的状态行：本地快照损坏（M-5，警示色）｜ 本地指数数据不可用
+        /// （A7，警示色）｜ 用户数据坏行 ｜ --update-now 的联网结果（无头渲染用）。</summary>
         private void SetStartupStatus()
         {
             string corrupt = null;
             if (_online.LocalCorruptReason != null)
                 corrupt = "本地快照已损坏（" + _online.LocalCorruptReason + "），已改用内置数据";
+            // §11 A7：本地已下载指数两件套校验不过/比内置旧 → 已忽略并回退内置，
+            // 原因如实说明（不弹模态框；--dump-state 的 index.downloaded.reason 同源）
+            string corruptSz = null;
+            if (_online.SzLocalCorruptReason != null)
+                corruptSz = "本地指数数据不可用（" + _online.SzLocalCorruptReason + "），已改用内置数据";
             string note = UserNote();
             string online = _online.LastStatus;
-            string text = CombineStatus(CombineStatus(corrupt, note), online);
+            string text = CombineStatus(CombineStatus(CombineStatus(corrupt, corruptSz), note), online);
             if (text == null || text.Length == 0) return;
             _lblUpdate.Text = text;
-            // 警示色判定（独审 c）：本地快照损坏，或 --update-now 无头取数失败
-            // （成功/已是最新为正常灰；降级取到数据也属可用，保持灰）。
+            // 警示色判定（独审 c）：本地快照/指数数据损坏，或 --update-now 无头取数
+            // 失败（成功/已是最新为正常灰；降级取到数据也属可用，保持灰）。指数部分
+            // 的失败类（SzStatusWarn：拒收/写不进/网络失败）同样警示；缺文件（A5）
+            // 与 ok=false 沿用上一版（A4）不算。
             bool fetchFailed = _online.LastStatusKind != null
                 && _online.LastStatusKind != "updated" && _online.LastStatusKind != "uptodate";
-            _updateStatusWarn = corrupt != null || fetchFailed;
+            _updateStatusWarn = corrupt != null || corruptSz != null || fetchFailed || _online.SzStatusWarn;
             _lblUpdate.ForeColor = StatusColor(_updateStatusWarn);
             UpdateStatusTip();   // §8 C2：--update-now 无头路径同样把落盘失败详情挂到悬停
         }
@@ -214,7 +247,7 @@ namespace CnUs
         private void CreateControls()
         {
             _lblTitle = new Label();
-            _lblTitle.Text = "观澜 · 中美利率与 CPI 四曲线";
+            _lblTitle.Text = "观澜 · 中美利率与 CPI + 深证成指";
             _lblTitle.Font = Theme.FontBold(16f);
             _lblTitle.ForeColor = Theme.InkTitle;
             _lblTitle.AutoSize = true;
@@ -604,9 +637,22 @@ namespace CnUs
             _lblSubtitle.Text = string.Format(CultureInfo.InvariantCulture,
                 "月度 · {0} 至 {1} · 添加数据后曲线自动延伸",
                 MonthUtil.Text(_store.FirstKey), MonthUtil.Text(_store.LastDataKey));
+            // §11 A9：脚注第三行尾部动态带「深证成指数据截至某日（联网更新 或 内置）」
+            // ——用户随时能看到指数数据的新旧与来源（布局见 LayoutAll 的 foot3 矩形，
+            // 文字加长后仍须在最小窗口宽度内放下：自测有像素与测宽双重断言）
+            _lblFoot3.Text = Foot3 + IndexAsOfSuffix();
             _dtpTo.MaxDate = new DateTime(2099, 12, 1);
             SyncCustomDefaults();   // 数据变化后默认起止跟随（已被设定过的一侧不动）
             RefreshWindow();
+        }
+
+        /// <summary>§11 A9：脚注第三行的动态后缀——「数据截至 yyyy-MM-dd（联网更新
+        /// 或 内置）。」；序列未加载（资源缺失/校验失败）时为空串（降级不添乱）。</summary>
+        private string IndexAsOfSuffix()
+        {
+            if (_index == null || !_index.Loaded || _index.Count == 0) return "";
+            return " 数据截至 " + IndexSeries.DateText(_index.Dates[_index.Count - 1])
+                + "（" + (_indexFromDownload ? "联网更新" : "内置") + "）。";
         }
 
         /// <summary>窗口口径同工作簿：预设=最新月往回 11/35/59/119 个月或 2000-01；自定义=起止年月。
@@ -776,14 +822,21 @@ namespace CnUs
 
         private void SaveScaleSetting(double k)
         {
+            string path = Path.Combine(_dataDir, SettingsFile);
             try
             {
                 Directory.CreateDirectory(_dataDir);
                 // 无 BOM 的 UTF-8：单行 ASCII 文本，读回/比对最简单（编码器默认带 BOM）
-                File.WriteAllText(Path.Combine(_dataDir, SettingsFile),
-                    "index_scale=" + ScaleUtil.Text(k) + "\r\n", new UTF8Encoding(false));
+                File.WriteAllText(path, "index_scale=" + ScaleUtil.Text(k) + "\r\n", new UTF8Encoding(false));
             }
-            catch (Exception) { /* 写不进（目录只读/被占用）：本次不记住，不影响运行 */ }
+            catch (Exception ex)
+            {
+                // M3（§11.7 独审遗留）：写不进（目录建不出来/只读/被占用）不再静默——
+                // 用现有缩放提示行说明没能记住（非模态，警示色），内存值继续生效；
+                // 完整路径与系统原因进提示与 --dump-state 的 scale_hint 供定位
+                _lblScaleHint.Text = "缩放比例未能记住（本次设置仍生效；写不进 " + path
+                    + "：" + ex.GetType().Name + "）";
+            }
         }
 
         private double? LoadScaleSetting()
@@ -840,8 +893,13 @@ namespace CnUs
             if (r == DialogResult.Yes)
             {
                 _store.ClearUserRows();
-                _online.DiscardSnapshot();
+                _online.DiscardSnapshot();   // §11 A8：连带删除指数两件套与临时残留
                 _store.ClearOnline();
+                // §11 A8：指数同时恢复为内置（与四条曲线语义一致；之后再点
+                // 「更新数据」能重新取回）
+                _index = _indexBuiltin;
+                _indexFromDownload = false;
+                _chart.Index = _indexBuiltin;
                 RefreshAll();
                 _lblUpdate.Text = "已恢复内置数据（联网快照已删除；点「更新数据」可重新联网取最新）";
                 _updateStatusWarn = false;
@@ -856,13 +914,22 @@ namespace CnUs
             return warn ? Theme.Warning : Theme.InkCaption;
         }
 
-        /// <summary>§8 C2：状态行悬停提示——联网更新「落盘失败」时给出可定位详情
-        /// （数据目录完整路径 + 系统原因，U4 ①）；无此类失败时清除提示，不残留上次的。
-        /// 文案本体仍在状态行（一行人话）；完整路径太长，悬停与 --dump-state 才展开。</summary>
+        /// <summary>§8 C2 / §11 A6：状态行悬停提示——联网更新「落盘失败」时给出可定位
+        /// 详情（数据目录完整路径 + 系统原因，U4 ①）；月度（update_detail）与指数
+        /// （index.update_detail）两部分都有失败时用「 ｜ 」连接同屏。无此类失败时
+        /// 清除提示，不残留上次的。文案本体仍在状态行（一行人话）；完整路径太长，
+        /// 悬停与 --dump-state 才展开。</summary>
         private void UpdateStatusTip()
         {
             string detail = _online.LastErrorDetail;
-            if (detail != null && detail.Length > 0) _tip.SetToolTip(_lblUpdate, detail);
+            string szDetail = _online.SzLastErrorDetail;
+            bool hasMonthly = detail != null && detail.Length > 0;
+            bool hasSz = szDetail != null && szDetail.Length > 0;
+            string combined;
+            if (hasMonthly && hasSz) combined = detail + " ｜ " + szDetail;
+            else if (hasSz) combined = szDetail;
+            else combined = detail;
+            if (combined != null && combined.Length > 0) _tip.SetToolTip(_lblUpdate, combined);
             else _tip.SetToolTip(_lblUpdate, "");
         }
 
@@ -893,15 +960,35 @@ namespace CnUs
                         {
                             // 快照可用（含“已是最新”）→ 重新合并：内置 → 联网 → 用户补录
                             _store.UpdateOnline(_online.GetRows());
-                            RefreshAll();
                         }
-                        // 更新结果与用户数据问题（若有）同屏呈现，互不顶掉
-                        _updateStatusWarn = !ok;
+                        // §11 A8：指数部分独立采纳（A3：月度失败不影响它）——本轮校验
+                        // 通过并落盘后 SzSeries 即新序列，整对象替换（第五张读数卡、
+                        // 曲线、悬停立即用新序列；主窗体的生效守门与启动同一规则）。
+                        IndexSeries szNow = _online.SzSeries;
+                        bool indexChanged = false;
+                        if (szNow != null && szNow.Loaded
+                            && (!ReferenceEquals(szNow, _index))
+                            && (!_indexBuiltin.Loaded
+                                || szNow.Dates[szNow.Count - 1] >= _indexBuiltin.Dates[_indexBuiltin.Count - 1]))
+                        {
+                            _index = szNow;
+                            _indexFromDownload = true;
+                            _chart.Index = szNow;
+                            indexChanged = true;
+                        }
+                        if (ok || indexChanged) RefreshAll();
+                        // 更新结果与用户数据问题（若有）同屏呈现，互不顶掉；
+                        // 警示色：月度失败或指数部分失败类（SzStatusWarn；缺文件 A5 /
+                        // ok=false A4 不警示）
+                        _updateStatusWarn = !ok || _online.SzStatusWarn;
                         _lblUpdate.ForeColor = StatusColor(_updateStatusWarn);
-                        _lblUpdate.Text = CombineStatus(CombineStatus(
+                        _lblUpdate.Text = CombineStatus(CombineStatus(CombineStatus(
                             _online.LocalCorruptReason != null
                                 ? "本地快照已损坏（" + _online.LocalCorruptReason + "），已改用内置数据"
                                 : null,
+                            _online.SzLocalCorruptReason != null
+                                ? "本地指数数据不可用（" + _online.SzLocalCorruptReason + "），已改用内置数据"
+                                : null),
                             UserNote()), msg);
                         UpdateStatusTip();   // §8 C2：落盘失败详情可悬停查看（U4 ①）
                     });
@@ -967,6 +1054,12 @@ namespace CnUs
                         AppendRect(b, "card" + si + "_month",
                             new Rectangle((int)(cb.X + 12f * s), (int)(cb.Y + 59f * s), (int)msz.Width, (int)msz.Height));
                     }
+                    // §11 A9：脚注第三行文字的实测矩形（fMonth 与 foot3 同为 9pt 常规体）——
+                    // 供自测断言「截至某日（来源）」后缀加长后仍在脚注矩形（乃至最小窗口
+                    // 宽度下的脚注矩形）内，不溢出
+                    SizeF foot3sz = g.MeasureString(_lblFoot3.Text, fMonth);
+                    AppendRect(b, "foot3_text", new Rectangle(
+                        _lblFoot3.Bounds.X, _lblFoot3.Bounds.Y, (int)foot3sz.Width, (int)foot3sz.Height));
                 }
                 RectangleF pr = _chart.ComputePlotRectWith(g);
                 if (!pr.IsEmpty)
@@ -1123,10 +1216,15 @@ namespace CnUs
             }
         }
 
-        /// <summary>--dump-state 的 index 节（§11）：内置日线的行数/首末日期/末日收盘/
-        /// 内置 CSV 整文件 sha256（X1 整文件同一性）、加载失败原因（正常 null）、
-        /// 显隐、缩放比例（数值 + 规范化文案 + 图例文字）、读数卡文案，以及
-        /// --index-date 的查询结果（该日或其最近交易日的收盘与曲线像素位置）。
+        /// <summary>--dump-state 的 index 节（§11）：当前生效日线的行数/首末日期/末日
+        /// 收盘/CSV 整文件 sha256（第 2 轮·独审专项裁决：一律描述当前生效序列——
+        /// 已下载生效时为下载字节的 sha；X1「内置资源与仓库基准同一」的证据另在
+        /// builtin_csv_sha256）、加载失败原因（正常 null）、显隐、缩放比例（数值 +
+        /// 规范化文案 + 图例文字）、读数卡文案，以及 --index-date 的查询结果（该日
+        /// 或其最近交易日的收盘与曲线像素位置）。§11 第 3 段新增（A12）：source
+        /// （内置 或 已下载）、downloaded（已下载两件套的存在性与启动校验结果/
+        /// 原因）、update_status / update_status_kind / update_detail（指数部分最近
+        /// 一次联网更新的结果与可定位原因——供测试断言）。
         /// 像素换算与真实绘制共用 EnsurePlotRect + EnsureYRange + XOf/YOf。</summary>
         private string BuildIndexJson()
         {
@@ -1144,8 +1242,27 @@ namespace CnUs
             {
                 b.Append(", \"first_date\": null, \"last_date\": null, \"last_close\": null");
             }
-            b.Append(", \"csv_sha256\": ").Append(_index.CsvSha256 == null ? "null" : Json.Q(_index.CsvSha256));
+            // 第 2 轮（独审专项裁决）：csv_sha256 一律描述**当前生效序列**的 CSV 字节
+            // sha256（已下载生效时为下载字节的 sha，启动读盘与更新采纳两处都在
+            // provider 侧计算）；「内置资源与仓库基准文件同一」（X1）的证据另放在
+            // 名称无歧义的 builtin_csv_sha256——此前两者混用一个字段，已下载生效时
+            // 仍报内置 sha，交叉核对会误判「下载件与 sha 不符」。
+            string effSha = _indexFromDownload ? _online.SzCsvSha256 : _indexBuiltin.CsvSha256;
+            b.Append(", \"csv_sha256\": ").Append(effSha == null ? "null" : Json.Q(effSha));
+            b.Append(", \"builtin_csv_sha256\": ").Append(_indexBuiltin.CsvSha256 == null ? "null" : Json.Q(_indexBuiltin.CsvSha256));
             b.Append(", \"error\": ").Append(_index.Error == null ? "null" : Json.Q(_index.Error));
+            // §11 第 3 段（A12）——来源与已下载文件的校验情况
+            b.Append(", \"source\": ").Append(Json.Q(_indexFromDownload ? "已下载" : "内置"));
+            b.Append(", \"downloaded\": {\"exists\": ").Append(_online.SzFileExists ? "true" : "false");
+            b.Append(", \"valid\": ").Append(!_online.SzFileExists
+                ? "null" : (_online.SzLocalCorruptReason == null ? "true" : "false"));
+            b.Append(", \"reason\": ").Append(_online.SzLocalCorruptReason == null
+                ? "null" : Json.Q(_online.SzLocalCorruptReason));
+            b.Append("}");
+            // §11 第 3 段（A12）——指数部分最近一次联网更新的结果与原因
+            b.Append(", \"update_status\": ").Append(_online.SzLastStatus == null ? "null" : Json.Q(_online.SzLastStatus));
+            b.Append(", \"update_status_kind\": ").Append(_online.SzLastStatusKind == null ? "null" : Json.Q(_online.SzLastStatusKind));
+            b.Append(", \"update_detail\": ").Append(_online.SzLastErrorDetail == null ? "null" : Json.Q(_online.SzLastErrorDetail));
             b.Append(", \"visible\": ").Append(_chart.IndexVisible ? "true" : "false");
             b.Append(", \"scale\": ").Append(_chart.IndexScale.ToString("R", CultureInfo.InvariantCulture));
             b.Append(", \"scale_text\": ").Append(Json.Q(ScaleUtil.Text(_chart.IndexScale)));
@@ -1220,6 +1337,9 @@ namespace CnUs
             // update_detail 同源（UpdateStatusTip 用同一 LastErrorDetail 赋值）。
             b.Append("  \"update_detail\": ").Append(Json.Q(_online.LastErrorDetail == null ? "" : _online.LastErrorDetail)).Append(",\n");
             b.Append("  \"update_tooltip\": ").Append(Json.Q(_tip.GetToolTip(_lblUpdate))).Append(",\n");
+            // M3（§11.7 独审遗留）：缩放提示行的运行时读回——ui_settings.txt 写不进时
+            // 的「未能记住」非模态提示（平时为空串），供自测断言
+            b.Append("  \"scale_hint\": ").Append(Json.Q(_lblScaleHint.Text)).Append(",\n");
             b.Append("  \"custom_range_enabled\": ").Append(_dtpFrom.Enabled ? "true" : "false").Append(",\n");
             // 独审 Minor：「自定义起/止」已设定标志——显式 --from/--to 恰等于默认值时
             // ValueChanged 不触发（值未变化），是否置位只能从这里观察（测试断言用）

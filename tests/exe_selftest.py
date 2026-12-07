@@ -56,7 +56,8 @@
          断言有效）。
     E1-16（§11 X1）内置日线 == data/raw/sz_index_399001_daily.csv：rows 8733、
          首末日期 1991-04-03 / 2026-12-04、末日收盘 10701.0591、嵌入资源整文件
-         sha256 一致（index.csv_sha256）；--index-date 关键日逐值：1994-07-20
+         sha256 一致（内置态下 index.csv_sha256 与第 2 轮新增的
+         index.builtin_csv_sha256 同值）；--index-date 关键日逐值：1994-07-20
          =1000、2007-10-10=19264.0375、2015-06-12=18098.2743、2021-02-10
          =15962.2497、2026-12-04=10701.0591；非交易日 2026-12-05（周六）回落
          到 2026-12-04；坏日期 → 退出码 2
@@ -83,6 +84,20 @@
          ① 注释掉指数画线调用 → E1-19 变红（像素消失），其余仍绿；
          ② ScaleUtil.Clamp 去掉夹紧 → E1-17 变红（越界值原样进入 dump），其余仍绿；
          ③ 默认倍率改 1/100 → E1-17 变红（默认值断言），其余仍绿。还原后全绿。
+         ④（M2，§11.7）RowIndexOfDate 的 (d-1) 改成 d → E1-22 变红（独立公式
+            断言发现横坐标系统性偏移；上批的像素盒子与绘制同源自检不出）；
+         ⑤（M2，§11.7）抽稀改成每列只留第一个点 → E1-23 变红（纵向包络塌缩）。
+         还原后全绿。
+    E1-22（M2-a，§11.7 独审遗留）横坐标独立公式断言：期望 x 由测试里的独立公式
+         从 data 文件（builtin.csv 月份行 + sz 基准交易日）算出，不取自 dump 的
+         换算结果；多区间（全部/近1年/近5年/自定义宽窗/窄窗/早段窗）× 多关键日
+         （月初/月中/月末/序列首末日/窗口外日期），容差 0.5px
+    E1-23（M2-b，§11.7 独审遗留）抽稀后的纵向包络断言：同一像素列的纵向跨度
+         不因抽稀变小——逐列比期望跨度（独立复算 yMin/yMax，含 M1 的对齐前
+         步长语义）与截图中实际第五色像素的跨度，容差 5px
+    E1-12 的窗口/界面标题断言随 §11.7 更名为「观澜 · 中美利率与 CPI + 深证成指」
+    E1-17 增加 M3 用例：ui_settings.txt 写不进时缩放提示行说明「未能记住」
+         （dump 的 scale_hint），内存值继续生效
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -91,6 +106,7 @@
 """
 from __future__ import annotations
 
+import calendar
 import datetime as dt
 import hashlib
 import json
@@ -675,8 +691,8 @@ def step_rename(rep):
     # 只有源码文本断言会漏检。字段缺失（旧 exe）时同样转红。
     detail["dump_form_title"] = st.get("form_title")
     detail["dump_ui_title"] = st.get("ui_title")
-    ok = ok and st.get("form_title") == "观澜 · 中美利率与 CPI 四曲线"
-    ok = ok and st.get("ui_title") == "观澜 · 中美利率与 CPI 四曲线"
+    ok = ok and st.get("form_title") == "观澜 · 中美利率与 CPI + 深证成指"
+    ok = ok and st.get("ui_title") == "观澜 · 中美利率与 CPI + 深证成指"
     shutil.rmtree(d, ignore_errors=True)
 
     # T1：exe 文件属性（右键→属性→详细信息）读数
@@ -698,7 +714,7 @@ def step_rename(rep):
     detail["version_info"] = vi
     ok = ok and p.returncode == 0
     ok = ok and vi.get("ProductName") == "观澜"
-    ok = ok and vi.get("FileDescription") == "观澜 · 中美利率与 CPI 四曲线"
+    ok = ok and vi.get("FileDescription") == "观澜 · 中美利率与 CPI + 深证成指"
     ok = ok and vi.get("OriginalFilename") == "观澜.exe"
 
     # T1：窗口标题、界面左上标题、用法头（源码取值——运行读数见 dump/截图）
@@ -706,9 +722,21 @@ def step_rename(rep):
         src_main = f.read()
     with open(os.path.join(PROJ, "app", "Program.cs"), encoding="utf-8") as f:
         src_prog = f.read()
-    ok = ok and 'Text = "观澜 · 中美利率与 CPI 四曲线";' in src_main
-    ok = ok and '_lblTitle.Text = "观澜 · 中美利率与 CPI 四曲线";' in src_main
+    ok = ok and 'Text = "观澜 · 中美利率与 CPI + 深证成指";' in src_main
+    ok = ok and '_lblTitle.Text = "观澜 · 中美利率与 CPI + 深证成指";' in src_main
     ok = ok and '"观澜.exe [选项]' in src_prog
+    # §11 A9：脚注第三行尾部「数据截至 某日（联网更新/内置）。」后缀的源码口径
+    # （行为断言在 exe_online_test 的 sz 各场景：dump 的 index.source 与 foot3_text 矩形）
+    ok = ok and '" 数据截至 "' in src_main
+    ok = ok and '(_indexFromDownload ? "联网更新" : "内置")' in src_main
+    # §11.7 B 段：README 与设计文档标题随窗口标题更名（数据目录名 T3 不动）
+    with open(os.path.join(PROJ, "README.md"), encoding="utf-8") as f:
+        readme_first = f.readline().strip()
+    with open(os.path.join(PROJ, "docs", "DESIGN.md"), encoding="utf-8") as f:
+        design_first = f.readline().strip()
+    ok = ok and readme_first == "# 观澜 · 中美利率与 CPI + 深证成指（exe 单文件程序 + Excel 工作簿）"
+    ok = ok and design_first == "# 设计说明（观澜 · 中美利率与 CPI + 深证成指工作簿）"
+    ok = ok and "中美利率与CPI四曲线" in src_prog   # T3：数据目录名保持不动
 
     # 独审（测试覆盖缺口2c）：用法头从已构建 exe 运行时读回——未知参数触发
     # UsageException → stderr 输出用法全文、退出码 2（参数解析先于数据目录/窗口，
@@ -1005,21 +1033,25 @@ def _sz_last_on_or_before(ym):
 
 def step_index_builtin(rep):
     """E1-16（§11 X1）：内置日线 == data/raw/sz_index_399001_daily.csv。
-    rows / 首末日期 / 末日收盘逐值；index.csv_sha256 == 基准文件整文件 sha256
-    （嵌入资源与文件逐字节同一）；--index-date 关键日点位逐值（含非交易日回落
+    rows / 首末日期 / 末日收盘逐值；内置态下 index.csv_sha256 与第 2 轮新增的
+    index.builtin_csv_sha256 都 == 基准文件整文件 sha256（嵌入资源与文件逐字节
+    同一；生效序列口径见 exe_online_test 的 sz_success/sz_equal——已下载生效时
+    csv_sha256 换报下载字节 sha）；--index-date 关键日点位逐值（含非交易日回落
     与坏值退出码 2）。"""
     d = mkdata()
     st = dump([], d)
     idx = st["index"]
     per = {"rows": idx["rows"], "first_date": idx["first_date"], "last_date": idx["last_date"],
            "last_close": idx["last_close"], "error": idx["error"],
-           "csv_sha256": (idx["csv_sha256"] or "")[:16]}
+           "csv_sha256": (idx["csv_sha256"] or "")[:16],
+           "builtin_csv_sha256": (idx["builtin_csv_sha256"] or "")[:16]}
     ok = (idx["rows"] == 8733
           and idx["first_date"] == "1991-04-03"
           and idx["last_date"] == "2026-12-04"
           and idx["last_close"] is not None and abs(idx["last_close"] - 10701.0591) < 1e-9
           and idx["error"] is None
-          and idx["csv_sha256"] == sha256_file(SZ_CSV))
+          and idx["csv_sha256"] == sha256_file(SZ_CSV)
+          and idx["builtin_csv_sha256"] == sha256_file(SZ_CSV))
     # 关键日（REQUIREMENTS §11.4 五源交叉核对值）：--index-date 回显该日或其最近交易日
     key_days = {
         "1994-07-20": ("1994-07-20", 1000.0000),
@@ -1122,6 +1154,25 @@ def step_index_scale(rep):
     ok = ok and stb["index"]["scale"] == 0.001
     shutil.rmtree(d3, ignore_errors=True)
 
+    # M3（§11.7 独审遗留）：ui_settings.txt 写不进去时不再静默——缩放提示行
+    # （scale_hint）说明「未能记住」（非模态、含完整路径与异常类型），内存值继续
+    # 生效（dump 的 index.scale 即本次设置的值）；异常类型不绑定具体名字
+    base_m3 = tempfile.mkdtemp(prefix="cnus_m3_")
+    blocker = os.path.join(base_m3, "blocker")       # 已存在的普通文件
+    with open(blocker, "wb") as f:
+        f.write(b"x")
+    db = blocker + "\\sub"                            # 文件的子路径 → 目录建不出来
+    st_m3 = dump(["--index-scale", "1/100"], db)
+    hint = st_m3.get("scale_hint") or ""
+    per["write_fail_hint"] = {"scale": st_m3["index"]["scale"],
+                              "scale_text": st_m3["index"]["scale_text"],
+                              "scale_hint": hint,
+                              "hint_has_path": db in hint}
+    ok = ok and st_m3["index"]["scale"] == 0.01 and st_m3["index"]["scale_text"] == "1/100"
+    ok = ok and "未能记住" in hint and "仍生效" in hint and db in hint
+    ok = ok and not os.path.exists(os.path.join(db, "ui_settings.txt"))
+    shutil.rmtree(base_m3, ignore_errors=True)
+
     rep["index_scale"] = per | {"PASS": ok}
     return ok
 
@@ -1210,28 +1261,114 @@ def _find_series_px(png, rect, want):
     return pts
 
 
+def _view_month_range(view, from_ym="1990-01", to_ym="2026-10"):
+    """视图 → (起始月, 结束月)（与 MainForm.ComputeWindow 同口径，由内置数据末月
+    2026-10 推得）。"""
+    last = "2026-10"
+    if view == "all":
+        return "1990-01", last
+    if view == "10y":
+        return month_add(last, -119), last
+    if view == "5y":
+        return month_add(last, -59), last
+    if view == "1y":
+        return month_add(last, -11), last
+    if view == "2000":
+        return "2000-01", last
+    return from_ym, to_ym
+
+
+def _pick_view_dates(view, from_ym="1990-01", to_ym="2026-10"):
+    """视图内可安全断言像素的交易日（从 data/raw 实际交易日取）：关键日 + 首/中/末
+    各一。末月只取到上月（视图末行=末月 1 日，当月 2 日起 X 已越过绘图区右缘、且
+    不在 DrawIndexSeries 的可见区间 ±1 点内——不作为像素用例）。"""
+    lo, hi = _view_month_range(view, from_ym, to_ym)
+    lo_prev = month_add(hi, -1)
+    rows = [(d, c) for d, c in _sz_rows() if lo <= d[:7] <= lo_prev]
+    picks = [d for d in ("1994-07-20", "2007-10-10", "2015-06-12", "2021-02-10")
+             if lo <= d[:7] <= lo_prev]
+    if rows:
+        picks += [rows[0][0], rows[len(rows) // 2][0], rows[-1][0]]
+    return sorted(set(picks))
+
+
 def step_index_pixels(rep):
-    """E1-19（§11 X2 像素证据 + 性能）：真实开窗（--screenshot 走离屏显示 +
-    DrawToBitmap 的真实渲染路径，--test-endpoint http://127.0.0.1:1 保持离线，
-    渲染完进程自行退出）在「全部」区间取证：
-      ① 可见：1994-07-20 的 X、Y=1000×k（dump 的 index.queried 像素位置，
-         与绘制共用 EnsurePlotRect/EnsureYRange/XOf/YOf）±6px 邻域内找到第五色
-         （#7C3AED）像素，且其纵向范围覆盖期望 Y；
-      ② 隐藏（--index-hidden）：同一邻域无第五色像素；
+    """E1-19（§11 X2 像素证据 + 性能；M5 由「全部区间单个交易日」扩为多区间多交易日）：
+    真实开窗（--screenshot 走离屏显示 + DrawToBitmap 的真实渲染路径，
+    --test-endpoint http://127.0.0.1:1 保持离线）：
+      ① 可见：区间（全部/近10年/近5年/近1年/自定义 2020-03~2020-08）× 交易日
+         （关键日 + 视图内首/中/末实际交易日）矩阵——每个用例在该日的 X、
+         Y=收盘×k（dump 的 index.queried 像素位置，与绘制共用
+         EnsurePlotRect/EnsureYRange/XOf/YOf）±6px 邻域内找到第五色（#7C3AED）
+         像素，且其纵向范围覆盖期望 Y；
+      ② 隐藏（--index-hidden）：「全部」与「近1年」两个区间的同一邻域无第五色像素；
       ③ 性能：先预热一次（首次 OnPaint 含 JIT/字体/GDI+ 初始化，不代表稳态），
-         再取 3 个稳态样本的中位数（最近一次完整 OnPaint 实测，含抽稀后的日线
-         绘制）≤ 100ms（§11「几十毫秒内」+ 高 DPI 裕量；125% DPI 实测约 40–70）。
+         再取稳态样本（最近一次完整 OnPaint 实测，含抽稀后的日线绘制），
+         最小值 ≤ 100ms（§11「几十毫秒内」+ 高 DPI 裕量；125% DPI 实测约 40–70）。
     容差依据：±6px 邻域 = 线宽 1.5pt（96dpi 2px / 125% 2.5px）+ 每像素列抽稀桶
     的 min/max 纵向扫过（每列约 9 个交易日，量级数 px）+ 像素取整；颜色容差
     = 混色射线残差 ≤28、覆盖率 α≥0.30（抗锯齿混色向白，覆盖率低于 0.3 的
     淡边缘不算曲线本体）。"""
     os.makedirs(SHOTS_INDEX, exist_ok=True)
     # 预热一次：首次 OnPaint 含 JIT/字体/GDI+ 首用初始化，不代表稳态「一次绘制」；
-    # 计时取其后样本的中位数（§11 的几十毫秒口径按稳态计）
+    # 计时取其后样本的最小值（§11 的几十毫秒口径按稳态计）
     dw = mkdata()
     run(["--data-dir", dw, "--screenshot", os.path.join(dw, "warm.png"), "--dump-state",
          "--view", "all", "--test-endpoint", "http://127.0.0.1:1"])
     shutil.rmtree(dw, ignore_errors=True)
+
+    views = [
+        ("all", ["--view", "all"]),
+        ("10y", ["--view", "10y"]),
+        ("5y", ["--view", "5y"]),
+        ("1y", ["--view", "1y"]),
+        ("custom_2020_03_2020_08", ["--view", "custom", "--from", "2020-03", "--to", "2020-08"]),
+    ]
+    per = {}
+    ok_all = True
+    case_no = 0
+    st = None
+    for vname, vargs in views:
+        for day in _pick_view_dates(vname) if vname != "custom_2020_03_2020_08" \
+                else _pick_view_dates("custom", "2020-03", "2020-08"):
+            case_no += 1
+            d = mkdata()
+            shot = os.path.join(SHOTS_INDEX, "px_%02d_%s_%s.png" % (case_no, vname, day))
+            p = run(["--data-dir", d, "--screenshot", shot, "--dump-state",
+                     "--index-date", day, "--test-endpoint", "http://127.0.0.1:1"] + vargs)
+            okc = p.returncode == 0 and os.path.exists(shot)
+            entry = {"rc": p.returncode}
+            if okc:
+                stq = json.loads(p.stdout.decode("utf-8"))
+                q = stq["index"]["queried"]
+                if st is None and vname == "all":
+                    st = stq          # 留作性能与隐藏用例的参照
+                if not q or q.get("x_pixel") is None or q.get("y_pixel") is None:
+                    per["%s@%s" % (vname, day)] = {"queried": q, "PASS": False}
+                    ok_all = False
+                    shutil.rmtree(d, ignore_errors=True)
+                    continue
+                chart = stq["ui_bounds"]["chart"]
+                png = read_png(shot)
+                w, h = png[0], png[1]
+                cx = chart[0] + q["x_pixel"]
+                cy = chart[1] + q["y_pixel"]
+                box = (int(cx) - 6, int(cy) - 6, int(cx) + 7, int(cy) + 7)
+                pts = _find_series_px(png, box, "深证成指")
+                ys = [pt[1] for pt in pts]
+                covered = bool(ys) and (min(ys) - 3) <= cy <= (max(ys) + 3)
+                entry = {"png_size": [w, h], "expected_point_client": [round(cx, 1), round(cy, 1)],
+                         "queried_close": q["close"], "purple_px_in_box": len(pts),
+                         "purple_y_range": [min(ys), max(ys)] if ys else None,
+                         "expected_y_covered": covered}
+                okc = ((w, h) == tuple(stq["client_size"])
+                       and len(pts) >= 2 and covered)
+                os.remove(shot)      # 矩阵用例的截图不留档（正式留档见 01/02 与 v1/）
+            per["%s@%s" % (vname, day)] = entry | {"PASS": okc}
+            ok_all = ok_all and okc
+            shutil.rmtree(d, ignore_errors=True)
+
+    # ① 的正式留档：「全部」区间 1994-07-20（与既有 01 命名一致）
     d = mkdata()
     shot = os.path.join(SHOTS_INDEX, "01_全部_第五曲线可见.png")
     args = ["--view", "all", "--index-date", "1994-07-20"]
@@ -1239,7 +1376,6 @@ def step_index_pixels(rep):
             + ["--test-endpoint", "http://127.0.0.1:1"])
     ok = p.returncode == 0 and os.path.exists(shot)
     detail = {"rc": p.returncode, "shot": shot}
-    st = None
     if ok:
         st = json.loads(p.stdout.decode("utf-8"))
         q = st["index"]["queried"]
@@ -1261,25 +1397,35 @@ def step_index_pixels(rep):
                        "paint_ms": st.get("paint_ms")})
         ok = ok and (w, h) == tuple(st["client_size"])
         ok = ok and len(pts) >= 2 and covered
-        # ② 隐藏：同一邻域不再有第五色像素
-        shot2 = os.path.join(SHOTS_INDEX, "02_全部_指数隐藏.png")
+    else:
+        detail["stderr_tail"] = p.stderr.decode("utf-8", "replace")[-300:]
+    # ② 隐藏：两个区间（全部 / 近1年）的同一邻域不再有第五色像素
+    for vname, vargs, day in (("all", ["--view", "all"], "1994-07-20"),
+                              ("1y", ["--view", "1y"], "2026-06-15")):
         d2 = mkdata()
-        p2 = run(["--data-dir", d2, "--screenshot", shot2, "--dump-state"] + args
-                 + ["--index-hidden", "--test-endpoint", "http://127.0.0.1:1"])
+        shot2 = os.path.join(SHOTS_INDEX, "02_全部_指数隐藏.png" if vname == "all"
+                             else "04_近1年_指数隐藏.png")
+        p2 = run(["--data-dir", d2, "--screenshot", shot2, "--dump-state",
+                  "--index-date", day, "--index-hidden",
+                  "--test-endpoint", "http://127.0.0.1:1"] + vargs)
         ok2 = p2.returncode == 0 and os.path.exists(shot2)
         if ok2:
             png2 = read_png(shot2)
-            pts2 = _find_series_px(png2, box, "深证成指")
             st2 = json.loads(p2.stdout.decode("utf-8"))
-            detail["hidden_run"] = {"visible": st2["index"]["visible"],
-                                    "purple_px_in_same_box": len(pts2),
-                                    "shot": shot2}
+            q2 = st2["index"]["queried"]
+            chart2 = st2["ui_bounds"]["chart"]
+            cx2 = chart2[0] + q2["x_pixel"]
+            cy2 = chart2[1] + q2["y_pixel"]
+            box2 = (int(cx2) - 6, int(cy2) - 6, int(cx2) + 7, int(cy2) + 7)
+            pts2 = _find_series_px(png2, box2, "深证成指")
+            detail["hidden_run_" + vname] = {"visible": st2["index"]["visible"],
+                                             "purple_px_in_same_box": len(pts2),
+                                             "shot": shot2}
             ok2 = st2["index"]["visible"] is False and len(pts2) == 0
         ok = ok and ok2
         shutil.rmtree(d2, ignore_errors=True)
-    else:
-        detail["stderr_tail"] = p.stderr.decode("utf-8", "replace")[-300:]
-    # 性能旁证：再跑四次组合运行，5 个稳态样本（首个已在预热之后）。断言取
+
+    # ③ 性能旁证：再跑四次组合运行，5 个稳态样本（首个已在预热之后）。断言取
     # 最小值 ≤ 100ms——「一次绘制」的稳态实测（机器忙时个别样本会被系统负载
     # 抬高，最小值才是绘制本身的耗时；125% DPI 空载实测约 40–70ms）
     paints = [st.get("paint_ms")] if st else []
@@ -1302,7 +1448,332 @@ def step_index_pixels(rep):
         ok = ok and detail["paint_ms_min"] <= 100.0
     else:
         ok = False
+    detail["matrix"] = per
+    detail["matrix_cases"] = len(per)
+    detail["matrix_all_pass"] = ok_all
+    ok = ok and ok_all
     rep["index_pixels"] = detail | {"PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+# ---------------------------------------------------------------- 变异（E1-21）
+# M2（§11.7 独审遗留）：横坐标独立公式与抽稀包络断言，先落在两个新步骤里
+# （index_xformula / index_envelope）——期望值全部由测试侧从 data/ 的数据文件
+# 独立推算，不取自 dump 的换算结果；对系统性横坐标偏移与抽稀丢包络两类缺陷
+# 各设一条变异（E1-21 的 ④⑤）证明可发现。
+
+
+def _builtin_rows():
+    """data/merged/builtin.csv → (months, 4 系列值)（独立于 exe 的展开口径：直接读
+    已生成的快照文件，与嵌入资源逐值同一由 E1-1 另行保证）。"""
+    months = []
+    values = [[], [], [], []]
+    with open(os.path.join(PROJ, "data", "merged", "builtin.csv"), encoding="utf-8") as f:
+        next(f)
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            p = line.split(",")
+            months.append(p[0])
+            for si in range(4):
+                t = p[1 + si].strip() if len(p) > 1 + si else ""
+                values[si].append(float(t) if t else None)
+    return months, values
+
+
+def _month_key(ym):
+    return int(ym[:4]) * 12 + int(ym[5:7]) - 1
+
+
+def _row_index_of_date(months, date_str):
+    """RowIndexOfDate 的独立公式（测试侧从数据文件算，不取自 dump 的换算结果）：
+    月初 = 整数行；当月第 d 天 = 行 + (d−1)/当月天数；月份行缺失（补录跳月）时按
+    相邻两行的月份键线性插值；早于/晚于全部行时按首/末行月份键外推。与
+    app/ChartControl.cs 的实现同规则、独立实现。"""
+    y, m, d = int(date_str[:4]), int(date_str[5:7]), int(date_str[8:10])
+    key = y * 12 + (m - 1)
+    keys = [_month_key(mo) for mo in months]
+    n = len(keys)
+    lo, hi = 0, n
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if keys[mid] < key:
+            lo = mid + 1
+        else:
+            hi = mid
+    i = lo
+    if i < n and keys[i] == key:
+        row_start = float(i)
+    elif i <= 0:
+        row_start = float(key - keys[0])
+    elif i >= n:
+        row_start = float(n - 1 + (key - keys[n - 1]))
+    else:
+        row_start = (i - 1) + (key - keys[i - 1]) / float(keys[i] - keys[i - 1])
+    dim = calendar.monthrange(y, m)[1]
+    return row_start + (d - 1) / float(dim)
+
+
+def _view_span(months, values, view, from_ym=None, to_ym=None):
+    """视图 → (viewStart, viewEnd)（行索引，含小数边界规则与 MainForm.ComputeWindow
+    / ChartControl.ResetView 同口径的独立实现）。"""
+    keys = [_month_key(mo) for mo in months]
+    n = len(keys)
+    last_data = next(keys[i] for i in range(n - 1, -1, -1)
+                     if any(values[si][i] is not None for si in range(4)))
+    if view == "custom":
+        s_key = _month_key(from_ym)
+        e_key = _month_key(to_ym)
+    else:
+        e_key = last_data
+        if view == "10y":
+            s_key = last_data - 119
+        elif view == "5y":
+            s_key = last_data - 59
+        elif view == "1y":
+            s_key = last_data - 11
+        elif view == "2000":
+            s_key = 2000 * 12
+        else:               # all 及未知视图：全部行
+            s_key = keys[0]
+    lo, hi = 0, n
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if keys[mid] < max(s_key, keys[0]):
+            lo = mid + 1
+        else:
+            hi = mid
+    s_idx = min(lo, n - 1)
+    # eIdx = IndexAtOrBefore(min(e_key, keys[-1]))
+    lo2, hi2 = 0, n
+    while lo2 < hi2:
+        mid = (lo2 + hi2) // 2
+        if keys[mid] <= min(e_key, keys[-1]):
+            lo2 = mid + 1
+        else:
+            hi2 = mid
+    e_idx = lo2 - 1
+    if e_idx < 0:
+        e_idx = 0
+    if s_idx > e_idx:
+        s_idx = e_idx
+    return float(s_idx), float(max(e_idx, s_idx + 1))
+
+
+def _plot_rect_float(st):
+    """ComputePlotRectWith 的独立复刻（浮点，chart 本地坐标）：dump 的 ui_bounds.plot
+    是 int 截断值（±1px，会让窗口外日期与像素列分桶出现假偏差），故从 dpi 与
+    chart 尺寸两个原始测量值按同一公式重算浮点矩形：plotL=58s, plotR=W−16s,
+    plotT=10s, plotB=H−62s（s=dpi/96）。"""
+    s = st["dpi"] / 96.0
+    ch = st["ui_bounds"]["chart"]
+    plot_l = 58.0 * s
+    plot_r = ch[2] - 16.0 * s
+    plot_t = 10.0 * s
+    plot_b = ch[3] - 62.0 * s
+    return plot_l, plot_t, plot_r - plot_l, plot_b - plot_t
+
+
+def step_index_xformula(rep):
+    """E1-22（M2-a，§11.7 独审遗留）：横坐标的独立公式断言。
+
+    期望值由测试里的独立公式从数据文件（data/merged/builtin.csv 的月份行 +
+    data/raw 的交易日）算出，不取自 dump 的换算结果；绘图区矩形按同一公式从
+    dpi 与 chart 尺寸独立复刻（浮点）；与 exe 的 index.queried.x_pixel 比对。
+    容差：窗口内 0.5px；窗口外按 |(row−viewStart)/(viewEnd−viewStart)| 放大
+    （外推位置远离绘图区时，dpi 取整的微小误差被同比放大——形状仍受检）。
+    覆盖多个区间（全部/近1年/近5年/自定义宽窗/自定义窄窗/早段窄窗）× 多个
+    关键日（含月初、月中、月末、序列首末日、窗口外日期）。
+    该步骤可发现「RowIndexOfDate 的 (d−1) 改成 d」这类系统性横坐标偏移
+    （窄窗下偏移 ~5–9px，E1-21 变异④ 证明变红）。"""
+    months, values = _builtin_rows()
+    per = {}
+    ok = True
+
+    def month_day_picks(ym):
+        """该月的月初/月中/月末实际交易日（从 data/raw 取）。"""
+        rows = [d for d, _c in _sz_rows() if d[:7] == ym]
+        if not rows:
+            return []
+        return [rows[0], rows[len(rows) // 2], rows[-1]]
+
+    cases = [
+        ("all", None, None,
+         ["1991-04-03", "1994-07-20", "2015-06-12", "2026-12-04", "1990-06-15"]
+         + month_day_picks("2000-01") + month_day_picks("2015-06")),
+        ("1y", None, None,
+         month_day_picks("2025-12") + month_day_picks("2026-09")
+         + ["1994-07-20", "2026-12-04"]),
+        ("5y", None, None, month_day_picks("2022-04") + month_day_picks("2026-09")),
+        ("custom_wide", "2020-03", "2024-07",
+         month_day_picks("2020-03") + month_day_picks("2024-07") + ["2015-06-12"]),
+        ("custom_narrow", "2026-03", "2026-10",
+         month_day_picks("2026-03") + month_day_picks("2026-06") + ["2026-09-30"]),
+        ("custom_early", "1991-05", "1991-10", ["1991-04-15", "1991-07-15", "1991-10-31"]),
+    ]
+    for vname, from_ym, to_ym, dates in cases:
+        args = ["--view", "custom", "--from", from_ym, "--to", to_ym] \
+            if from_ym else ["--view", vname]
+        view = "custom" if from_ym else vname
+        vs, ve = _view_span(months, values, view, from_ym, to_ym)
+        d = mkdata()
+        for day in dates:
+            row = _row_index_of_date(months, day)
+            stq = dump(["--index-date", day] + args, d)
+            q = stq["index"]["queried"]
+            if day < _sz_rows()[0][0]:
+                # 早于序列首交易日：exe 如实回 queried 全 null（无数据行）——独立公式
+                # 侧只断言这一契约，不做像素换算比对
+                per["%s@%s" % (vname, day)] = {"queried": q,
+                                               "note": "早于序列首交易日 → queried 全 null"}
+                ok = ok and q is not None and q.get("date") is None \
+                    and q.get("x_pixel") is None
+                continue
+            plot_x, _plot_y, plot_w, _plot_h = _plot_rect_float(stq)
+            expected = plot_x + (row - vs) / (ve - vs) * plot_w
+            got = q["x_pixel"]
+            frac = abs((row - vs) / (ve - vs))
+            tol = 0.5 * max(1.0, frac)      # 窗口外：dpi 取整误差同比放大
+            dx = abs(expected - got)
+            per["%s@%s" % (vname, day)] = {
+                "expected_x": round(expected, 2), "x_pixel": got, "dx": round(dx, 3),
+                "tol": round(tol, 3), "row": round(row, 4), "view": [vs, ve]}
+            ok = ok and dx <= tol
+        shutil.rmtree(d, ignore_errors=True)
+    rep["index_xformula"] = {"cases": len(per), "tolerance_px": "0.5（窗口内；窗口外按外推比例放大）",
+                             "formula": "x = plotL + (row(date) - viewStart)/(viewEnd - viewStart) * plotW；"
+                                        "row(date) 与浮点绘图区矩形均独立实现自数据文件与 dump 的原始测量值",
+                             "per": per, "PASS": ok}
+    return ok
+
+
+def _nice_step(raw):
+    """NiceScale.Step 的独立实现（1/2/2.5/5 × 10^n，target=8）。"""
+    if raw <= 0 or math.isnan(raw):
+        return 1.0
+    rough = raw / 8.0
+    mag = 10.0 ** math.floor(math.log10(rough))
+    norm = rough / mag
+    if norm <= 1.0:
+        sn = 1.0
+    elif norm <= 2.0:
+        sn = 2.0
+    elif norm <= 2.5:
+        sn = 2.5
+    elif norm <= 5.0:
+        sn = 5.0
+    else:
+        sn = 10.0
+    return sn * mag
+
+
+def _y_range(months, values, vs, ve, index_rows, k):
+    """EnsureYRange 的独立实现（默认全可见）：窗口内四系列的值域 + 指数（收盘×k）
+    的值域，含 0、6%/0.15 内边距、负刻度对齐（对齐用对齐前的步长——M1 语义）。"""
+    i0 = max(0, int(math.ceil(vs)))
+    i1 = min(len(months) - 1, int(math.floor(ve)))
+    vmin, vmax = float("inf"), float("-inf")
+    for i in range(i0, i1 + 1):
+        for si in range(4):
+            v = values[si][i]
+            if v is not None:
+                vmin = min(vmin, v)
+                vmax = max(vmax, v)
+    for date_int, close in index_rows:
+        v = close * k
+        vmin = min(vmin, v)
+        vmax = max(vmax, v)
+    if vmin > vmax:
+        vmin, vmax = 0.0, 1.0
+    if vmin > 0.0:
+        vmin = 0.0
+    if vmax < 0.0:
+        vmax = 0.0
+    padv = max((vmax - vmin) * 0.06, 0.15)
+    y_min, y_max = vmin - padv, vmax + padv
+    step = _nice_step(y_max - y_min)     # 对齐前
+    if y_min < 0.0:
+        first_tick = math.ceil(y_min / step) * step
+        if first_tick >= -1e-9 and y_min <= first_tick - 0.5 * step:
+            y_min = first_tick - step
+    return y_min, y_max
+
+
+def step_index_envelope(rep):
+    """E1-23（M2-b，§11.7 独审遗留）：抽稀后的纵向包络断言——同一像素列的纵向
+    跨度不因抽稀变小。
+
+    「全部」区间真实开窗（--screenshot + --dump-state，--test-endpoint 保持离线，
+    指数可见、默认倍率）：逐像素列，从数据文件独立算出落在该列的交易日集合的
+    期望纵向跨度（Y(最高收盘×k) − Y(最低收盘×k)，Y 的换算与绘图共用公式但由
+    测试独立实现：yMin/yMax 独立复算，含 M1 的「对齐前步长」语义），与截图中
+    该列实际第五色（#7C3AED）像素的纵向跨度比较——要求不小于期望跨度减容差
+    （抽稀保留每列首/min/max/末，包络应不变）。容差 5px = 线宽 1.5pt（约 2–2.5px）
+    + 抗锯齿 + 与相邻列线段插值的方向性。该步骤可发现「抽稀只保留每列第一个
+    点」这类丢包络缺陷（E1-21 变异⑤ 证明变红）。"""
+    months, values = _builtin_rows()
+    k = 0.001
+    d = mkdata()
+    shot = os.path.join(SHOTS_INDEX, "03_全部_抽稀包络.png")
+    p = run(["--data-dir", d, "--screenshot", shot, "--dump-state", "--view", "all",
+             "--test-endpoint", "http://127.0.0.1:1"])
+    ok = p.returncode == 0 and os.path.exists(shot)
+    detail: dict = {"rc": p.returncode}
+    if ok:
+        st = json.loads(p.stdout.decode("utf-8"))
+        ub = st["ui_bounds"]
+        chart_x, chart_y = ub["chart"][0], ub["chart"][1]
+        plot_x, plot_y, plot_w, plot_h = _plot_rect_float(st)   # 浮点复刻（chart 本地）
+        png = read_png(shot)
+        w, h = png[0], png[1]
+        # 独立换算：XOf/YOf（PNG 像素 == 客户区像素：截图即客户区尺寸；chart 本地
+        # 坐标加 chart 原点即客户区坐标）
+        vs, ve = _view_span(months, values, "all")
+        vis = [(dstr, close) for dstr, close in _sz_rows()
+               if _row_index_of_date(months, dstr) <= ve]
+        y_min, y_max = _y_range(months, values, vs, ve, vis, k)
+
+        def x_of(row):
+            return plot_x + (row - vs) / (ve - vs) * plot_w
+
+        def y_of(v):
+            return (plot_y + plot_h) - (v - y_min) / (y_max - y_min) * plot_h
+
+        # 按像素列分桶（与 exe 的 DecimateByPixel 同键：floor(浮点 x)——用浮点
+        # 矩形计算，避免 dump 取整矩形把边界日期挪到邻列造成假偏差）
+        cols = {}
+        for dstr, close in vis:
+            c = int(math.floor(x_of(_row_index_of_date(months, dstr))))
+            cols.setdefault(c, []).append(close * k)
+        checked = 0
+        bad = []
+        spans = []
+        for c, vals in sorted(cols.items()):
+            exp_span = abs(y_of(min(vals)) - y_of(max(vals)))
+            if exp_span < 10.0:
+                continue        # 小跨度列：线宽/抗锯齿占主导，无判别力
+            checked += 1
+            spans.append((c, round(exp_span, 1)))
+            px_x = chart_x + c
+            if px_x < 0 or px_x >= w:
+                continue
+            ys = [py for px, py in _find_series_px(
+                png, (int(px_x), int(chart_y + plot_y), int(px_x) + 1,
+                      int(chart_y + plot_y + plot_h)), "深证成指")]
+            act_span = (max(ys) - min(ys)) if ys else 0.0
+            if act_span < exp_span - 5.0:
+                bad.append({"col": c, "expected_span": round(exp_span, 1),
+                            "actual_span": round(act_span, 1), "n_px": len(ys)})
+        detail.update({
+            "png_size": [w, h], "y_min": round(y_min, 4), "y_max": round(y_max, 4),
+            "columns_total": len(cols), "columns_checked": checked,
+            "min_checked_columns": 30,
+            "sample_expected_spans": spans[:12],
+            "bad_columns": bad[:10], "bad_count": len(bad)})
+        ok = checked >= 30 and not bad
+    rep["index_envelope"] = detail | {"PASS": ok}
     shutil.rmtree(d, ignore_errors=True)
     return ok
 
@@ -1315,7 +1786,7 @@ _MUTATIONS = [
         "edits": [("app/ChartControl.cs",
                    "            DrawIndexSeries(g, dpi);",
                    "            // DrawIndexSeries(g, dpi);   // 变异①：不画指数曲线")],
-        "expect_red": ["index_pixels"],
+        "expect_red": ["index_pixels", "index_envelope"],
     },
     {
         "name": "mut2_no_clamp",
@@ -1342,9 +1813,42 @@ _MUTATIONS = [
                    "        public const double Default = 1.0 / 100.0;   // 变异③：默认倍率改 1/100")],
         "expect_red": ["index_scale"],
     },
+    {
+        # M2（§11.7 独审遗留）变异④：横坐标整体偏移一天——上批的像素断言盒子取自
+        # dump 的 queried 像素（与绘制共用同一套换算），自我一致查不出；新的
+        # index_xformula 步骤用独立公式从数据文件算期望值，窄窗下偏移 ~5px 必变红
+        "name": "mut4_rowindex_d",
+        "desc": "RowIndexOfDate 的 (d-1) 改成 d（横坐标系统性偏移）",
+        "edits": [("app/ChartControl.cs",
+                   "            return rowStart + (double)(d - 1) / (double)dim;",
+                   "            return rowStart + (double)(d) / (double)dim;   // 变异④：横坐标偏移一天")],
+        "expect_red": ["index_xformula"],
+    },
+    {
+        # M2 变异⑤：抽稀丢包络——每列只留第一个点，纵向跨度塌缩到线宽；新的
+        # index_envelope 步骤逐列比对期望跨度，必变红
+        "name": "mut5_decimate_first_only",
+        "desc": "抽稀改成每列只保留第一个点（丢纵向包络）",
+        "edits": [("app/ChartControl.cs",
+                   "        private static void FlushBucket(List<PointF> outPts, PointF first, PointF minP,\n"
+                   "            PointF maxP, PointF last, bool minFirst)\n"
+                   "        {\n"
+                   "            AppendPt(outPts, first);\n"
+                   "            if (minFirst) { AppendPt(outPts, minP); AppendPt(outPts, maxP); }\n"
+                   "            else { AppendPt(outPts, maxP); AppendPt(outPts, minP); }\n"
+                   "            AppendPt(outPts, last);\n"
+                   "        }",
+                   "        private static void FlushBucket(List<PointF> outPts, PointF first, PointF minP,\n"
+                   "            PointF maxP, PointF last, bool minFirst)\n"
+                   "        {\n"
+                   "            AppendPt(outPts, first);   // 变异⑤：每列只留第一个点（丢包络）\n"
+                   "        }")],
+        "expect_red": ["index_envelope"],
+    },
 ]
 
-_MUTATION_STEPS = ["index_builtin", "index_scale", "index_card_hover", "index_pixels"]
+_MUTATION_STEPS = ["index_builtin", "index_scale", "index_card_hover", "index_pixels",
+                   "index_xformula", "index_envelope"]
 
 
 def _run_selftest_subset():
@@ -1441,6 +1945,8 @@ def step_geometry(rep, st):
             return k.split("_")[0]
         if k == "plot":
             return "chart"
+        if k == "foot3_text":
+            return "foot3"      # §11 A9：脚注文字 ⊂ 脚注矩形（实测文字宽度另有限宽断言）
         return None
 
     overlaps = []
@@ -1460,24 +1966,39 @@ def step_geometry(rep, st):
                     continue
                 overlaps.append((a, b, ix, iy))
     cards_ok = True
-    card_rects = [tuple(ub["card%d" % i]) for i in range(4)]
-    for i in range(4):
+    # M4（§11.7 独审遗留）：读数卡两两不相交的循环由 4 张改为 5 张（第五张「深证成指」
+    # 同入判定；pairwise 部分本就全量，此处补齐专用循环）
+    card_rects = [tuple(ub["card%d" % i]) for i in range(5)]
+    for i in range(5):
         x, y, w, h = card_rects[i]
         if x < 0 or y < 0 or x + w > cw or y + h > ch:
             cards_ok = False
-    for i in range(4):
-        for j in range(i + 1, 4):
+    for i in range(5):
+        for j in range(i + 1, 5):
             a, b = card_rects[i], card_rects[j]
             if a[0] + a[2] > b[0] + 2 or b[0] + b[2] > a[0] + 2:
                 pass  # 横向排列，仅判 x 方向重叠
             if min(a[0] + a[2], b[0] + b[2]) - max(a[0], b[0]) > 2:
                 cards_ok = False
-    ok = all_inside and not overlaps and cards_ok
+    # §11 A9：脚注第三行加「数据截至某日（来源）」后缀后，文字实测宽度须在脚注矩形内
+    # （当前窗口），折算 96dpi 后须在最小窗口 1100×640 的脚注矩形宽（(1100−32)=1068px）
+    # 内——文字宽度随 DPI 线性缩放，一处折算即覆盖各 DPI 的最小窗口情形
+    foot3_text_ok = False
+    if "foot3_text" in ub and "foot3" in ub:
+        text_w = ub["foot3_text"][2]
+        label_w = ub["foot3"][2]
+        w96 = text_w * 96.0 / st["dpi"]
+        foot3_text_ok = (text_w <= label_w - 4) and (w96 <= 1068 - 18)
+    ok = all_inside and not overlaps and cards_ok and foot3_text_ok
     rep["geometry"] = {
         "client": st["client_size"],
         "outside_client": [k for k, v in inside.items() if not v],
         "overlaps": overlaps,
         "cards_disjoint_and_inside": cards_ok,
+        "cards_checked": 5,
+        "foot3_text": {"rect": ub.get("foot3_text"), "label_rect": ub.get("foot3"),
+                       "width_at_96dpi": round(ub.get("foot3_text", [0, 0, 0, 0])[2] * 96.0 / st["dpi"], 1),
+                       "fits_label_and_min_window": foot3_text_ok},
         "note": "无法用视觉工具看图（vision 工具在本会话不可用），"
                 "以 exe 输出的 GDI 实测矩形做重叠/越界断言 + PNG 像素计数",
         "PASS": ok,
@@ -1637,6 +2158,11 @@ def main() -> int:
         results.append(("index_card_hover", step_index_card_hover(rep["steps"])))
     if want("index_pixels"):
         results.append(("index_pixels", step_index_pixels(rep["steps"])))
+    # M2（§11.7 独审遗留）：横坐标独立公式断言 + 抽稀纵向包络断言
+    if want("index_xformula"):
+        results.append(("index_xformula", step_index_xformula(rep["steps"])))
+    if want("index_envelope"):
+        results.append(("index_envelope", step_index_envelope(rep["steps"])))
 
     shot_ok, st_ref = True, None
     if want("screenshots"):
