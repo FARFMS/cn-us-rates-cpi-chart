@@ -11,12 +11,13 @@ namespace CnUs
     /// <summary>docs/DESIGN.md 的颜色与字体令牌：国家=色相，指标=线型。</summary>
     internal static class Theme
     {
-        // 系列：中国暖 / 美国冷；利率实线 / CPI 虚线
+        // 系列：中国暖 / 美国冷；利率实线 / CPI 虚线；深证成指紫（§11，细实线）
         public static readonly Color CNRate = Color.FromArgb(194, 65, 12);    // #C2410C
         public static readonly Color CNCPI = Color.FromArgb(183, 121, 31);   // #B7791F
         public static readonly Color USFF = Color.FromArgb(29, 78, 216);     // #1D4ED8
         public static readonly Color USCPI = Color.FromArgb(3, 105, 161);    // #0369A1
-        public static readonly Color[] SeriesColors = new Color[] { CNRate, CNCPI, USFF, USCPI };
+        public static readonly Color SzIndex = Color.FromArgb(124, 58, 237); // #7C3AED violet-600（§11 第五曲线）
+        public static readonly Color[] SeriesColors = new Color[] { CNRate, CNCPI, USFF, USCPI, SzIndex };
 
         public static readonly Color InkTitle = Color.FromArgb(31, 41, 55);      // #1F2937
         public static readonly Color InkBody = Color.FromArgb(55, 65, 81);       // #374151
@@ -143,6 +144,85 @@ namespace CnUs
             double x10 = Math.Abs(d * 10.0 - Math.Round(d * 10.0));
             if (x10 < 1e-9) return d.ToString("0.0", CultureInfo.InvariantCulture);
             return d.ToString("0.00", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>深证成指原始点位文案（§11 S6）：千分位 + 2 位小数，如 10,701.06。</summary>
+        public static string IndexPoints(double? v)
+        {
+            if (!v.HasValue || double.IsNaN(v.Value)) return "—";
+            return v.Value.ToString("#,##0.00", CultureInfo.InvariantCulture);
+        }
+    }
+
+    /// <summary>
+    /// 深证成指缩放比例 k（§11 S5）：取值范围 [1/10000, 1]、默认 1/1000。
+    /// 「1/N」与小数两种写法共用一套解析（命令行 --index-scale 与界面下拉/手输同一路径）；
+    /// 越界一律夹紧到边界；非法输入由调用方回退（不在这里夹）。Text() 同时供
+    /// 下拉框回显与图例「深证成指 ×1/1000」使用。
+    /// </summary>
+    internal static class ScaleUtil
+    {
+        public const double Min = 1.0 / 10000.0;
+        public const double Max = 1.0;
+        public const double Default = 1.0 / 1000.0;
+        public static readonly string[] QuickItems = new string[] { "1/1", "1/10", "1/100", "1/1000", "1/10000" };
+
+        /// <summary>解析「1/N」（含 1/1，也接受 2/5 型正分数）或小数（如 0.0004、0.25）。
+        /// 空串/非数字/0/负/NaN/Infinity 返回 false。</summary>
+        public static bool TryParse(string text, out double k)
+        {
+            k = 0.0;
+            if (text == null) return false;
+            string t = text.Trim();
+            if (t.Length == 0) return false;
+            if (t.IndexOf('/') >= 0)
+            {
+                string[] p = t.Split('/');
+                if (p.Length != 2) return false;
+                double num, den;
+                if (!double.TryParse(p[0].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out num)
+                    || !double.TryParse(p[1].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out den))
+                    return false;
+                if (num <= 0.0 || den <= 0.0 || double.IsNaN(num) || double.IsNaN(den)
+                    || double.IsInfinity(num) || double.IsInfinity(den))
+                    return false;
+                k = num / den;
+            }
+            else
+            {
+                if (!double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out k))
+                    return false;
+            }
+            if (double.IsNaN(k) || double.IsInfinity(k) || k <= 0.0) return false;
+            return true;
+        }
+
+        /// <summary>越界夹紧到 [1/10000, 1]（§11 S5：超出的输入夹到边界）。</summary>
+        public static double Clamp(double k)
+        {
+            if (double.IsNaN(k)) return Default;
+            if (k < Min) return Min;
+            if (k > Max) return Max;
+            return k;
+        }
+
+        /// <summary>规范化文案：k=1 → "1/1"；1/k 为整数（±1e-9）→ "1/N"；
+        /// 其余 → 不多于 6 位小数的小数（如 "0.000123"）。</summary>
+        public static string Text(double k)
+        {
+            if (k >= Max - 1e-12) return "1/1";
+            if (k <= Min + 1e-15) return "1/10000";
+            double inv = 1.0 / k;
+            double r = Math.Round(inv);
+            if (r >= 1.0 && r < 1e9 && Math.Abs(inv - r) < 1e-9)
+                return "1/" + ((long)r).ToString(CultureInfo.InvariantCulture);
+            return k.ToString("0.0######", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>图例第 5 项文字：「深证成指 ×1/1000」（显示当前倍率）。</summary>
+        public static string LegendText(double k)
+        {
+            return IndexSeries.Name + " ×" + Text(k);
         }
     }
 }

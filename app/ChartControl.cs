@@ -25,6 +25,27 @@ namespace CnUs
         private double _dragViewStart = 0.0, _dragViewEnd = 0.0;
         public int HoverIndex = -1;
 
+        // ---- §11：深证成指（399001 日线，第五条曲线）——独立于四条月度系列 ----
+        /// <summary>指数日线序列（null 或未加载 → 不画第五条曲线、不进纵轴范围）。</summary>
+        public IndexSeries Index;
+        /// <summary>指数曲线显隐（与四个复选框同一行为，隐藏时图例/悬停置灰）。</summary>
+        public bool IndexVisible = true;
+        private double _indexScale = ScaleUtil.Default;
+        /// <summary>缩放比例 k（§11 S5，纵轴值 = 收盘 × k）：赋值即夹紧到 [1/10000, 1]。</summary>
+        public double IndexScale
+        {
+            get { return _indexScale; }
+            set { _indexScale = ScaleUtil.Clamp(value); Invalidate(); }
+        }
+        /// <summary>最近一次完整 OnPaint 的耗时（毫秒；未绘制过为 -1）。性能取证用
+        /// （--screenshot + --dump-state 组合运行后读回，见 Program.cs）。</summary>
+        public double LastPaintMs
+        {
+            get { return _lastPaintMs; }
+            set { _lastPaintMs = value; }
+        }
+        private double _lastPaintMs = -1.0;
+
         /// <summary>视图（缩放/平移/复位）变化通知；主窗口的「当前窗口」标签随之
         /// 显示实际可见的月份范围（--zoom/--pan 与真实鼠标走同一批方法）。</summary>
         public event EventHandler ViewChanged;
@@ -124,7 +145,9 @@ namespace CnUs
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
             PaintChart(e.Graphics);
+            LastPaintMs = sw.Elapsed.TotalMilliseconds;
         }
 
         /// <summary>绘图区矩形（与 OnPaint 使用同一套边距，供几何自检）。</summary>
@@ -161,31 +184,11 @@ namespace CnUs
             if (_plot.Width < 20 || _plot.Height < 20) return;
             float plotL = _plot.X, plotR = _plot.Right, plotT = _plot.Y, plotB = _plot.Bottom;
 
-            int i0 = Clamp((int)Math.Ceiling(_viewStart), 0, _store.Count - 1);
-            int i1 = Clamp((int)Math.Floor(_viewEnd), 0, _store.Count - 1);
-            if (i1 < i0) i1 = i0;
-
-            // ---- 纵轴范围：可见系列在窗口内的值域，始终包含 0（零线可见）
-            double vmin = double.MaxValue, vmax = double.MinValue;
-            for (int i = i0; i <= i1; i++)
-            {
-                for (int si = 0; si < 4; si++)
-                {
-                    if (!VisibleSeries[si]) continue;
-                    double? v = _store.Values[si][i];
-                    if (v.HasValue)
-                    {
-                        if (v.Value < vmin) vmin = v.Value;
-                        if (v.Value > vmax) vmax = v.Value;
-                    }
-                }
-            }
-            if (vmin > vmax) { vmin = 0.0; vmax = 1.0; }
-            if (vmin > 0.0) vmin = 0.0;
-            if (vmax < 0.0) vmax = 0.0;
-            double padv = Math.Max((vmax - vmin) * 0.06, 0.15);
-            _yMin = vmin - padv;
-            _yMax = vmax + padv;
+            // ---- 纵轴范围：可见系列（+ 可见的指数曲线）在窗口内的值域，始终含 0。
+            // 提取成 EnsureYRange()（§11）：PaintChart 与 --dump-state 的无头像素
+            // 换算（index.queried 的 y_pixel）共用同一份计算，截图与换算必然一致。
+            EnsureYRange();
+            int i0 = _visI0, i1 = _visI1;
 
             using (Pen gridPen = new Pen(Theme.Grid, (float)(0.75 * dpi / 72.0)))
             using (Pen zeroPen = new Pen(Theme.ZeroLine, (float)(1.75 * dpi / 72.0)))   // 零线加深加粗（独审修订）
@@ -198,15 +201,8 @@ namespace CnUs
 
                 // 网格 + 纵轴标签
                 double step = NiceScale.Step(_yMax - _yMin, 8);
-                // 独审修订：窗口内有负值时至少给出一个负刻度——把下界对齐到下一个
-                // 负刻度。仅当负向深度已达半个刻度以上才扩展（避免为一两格的浅负
-                // 值拉出大片空白）；典型场景：1998–2002 中国CPI同比、2009 美国CPI同比。
-                if (_yMin < 0.0)
-                {
-                    double firstTick = Math.Ceiling(_yMin / step) * step;
-                    if (firstTick >= -1e-9 && _yMin <= firstTick - 0.5 * step)
-                        _yMin = firstTick - step;
-                }
+                // 独审修订（原负刻度对齐已并入 EnsureYRange，规则逐字不变）：
+                // 窗口内有负值时至少给出一个负刻度——把下界对齐到下一个负刻度。
                 string yfmt = step >= 0.95 ? "0" : (step >= 0.095 ? "0.0" : "0.00");
                 double t = Math.Ceiling(_yMin / step) * step;
                 while (t <= _yMax + 1e-9)
@@ -300,6 +296,11 @@ namespace CnUs
                 }
             }
 
+            // ---- §11 深证成指：日线共用月行 X 轴，细实线（线宽小于四条主线）；
+            // 窗口外不送 DrawLines（二分取可见区间，两端各多带一点保证连到边缘）；
+            // 每像素多点时按 min/max 抽稀（包络不变），整幅绘制保持几十毫秒内
+            DrawIndexSeries(g, dpi);
+
             // ---- 悬停：竖参考线 + 高亮点 + 数值面板
             if (HoverIndex >= 0 && HoverIndex < _store.Count)
             {
@@ -325,6 +326,28 @@ namespace CnUs
                             g.DrawEllipse(rim, hx - r, y - r, 2 * r, 2 * r);
                         }
                     }
+                    // §11：指数高亮点——不晚于悬停月份月末的最近交易日，画在该交易日
+                    // 的 X 位置（曲线上的 y = 收盘×k；面板行与读数卡显示原始点位）
+                    if (Index != null && Index.Loaded)
+                    {
+                        int hj = IndexOnOrBeforeMonthEnd(_store.Rows[HoverIndex].MonthKey);
+                        if (hj >= 0)
+                        {
+                            float ix = XOf(RowIndexOfDate(Index.Dates[hj]));
+                            float iy = YOf(Index.Closes[hj] * _indexScale);
+                            if (ix >= plotL - 2f && ix <= plotR + 2f && iy >= plotT - 6f && iy <= plotB + 6f)
+                            {
+                                float r = 4.5f * s;
+                                Color c = IndexVisible ? Theme.SzIndex : Theme.Dim;
+                                using (SolidBrush fill = new SolidBrush(c))
+                                using (Pen rim = new Pen(Color.White, 1.5f * s))
+                                {
+                                    g.FillEllipse(fill, ix - r, iy - r, 2 * r, 2 * r);
+                                    g.DrawEllipse(rim, ix - r, iy - r, 2 * r, 2 * r);
+                                }
+                            }
+                        }
+                    }
                     DrawHoverPanel(g, hx, s);
                 }
             }
@@ -343,8 +366,10 @@ namespace CnUs
         {
             int k = _store.Rows[HoverIndex].MonthKey;
             string header = MonthUtil.Text(k);
-            string[] names = new string[4];
-            string[] vals = new string[4];
+            bool showIndex = Index != null && Index.Loaded;
+            int rows = showIndex ? 5 : 4;
+            string[] names = new string[rows];
+            string[] vals = new string[rows];
             float wName = 0f, wVal = 0f;
             using (Font f = Theme.Font(9f))
             using (Font fb = Theme.FontBold(9f))
@@ -360,8 +385,28 @@ namespace CnUs
                     if (nsz.Width > wName) wName = nsz.Width;
                     if (vsz.Width > wVal) wVal = vsz.Width;
                 }
+                if (showIndex)
+                {
+                    // §11 S6：悬停加一行「深证成指（yyyy-MM-dd）：原始点位」——
+                    // 日期 = 不晚于悬停月份月末的最近交易日（与高亮点同一交易日）
+                    int hj = IndexOnOrBeforeMonthEnd(k);
+                    if (hj >= 0)
+                    {
+                        names[4] = IndexSeries.Name + "（" + IndexSeries.DateText(Index.Dates[hj]) + "）";
+                        vals[4] = ValueText.IndexPoints(Index.Closes[hj]);
+                    }
+                    else
+                    {
+                        names[4] = IndexSeries.Name;
+                        vals[4] = "—";
+                    }
+                    SizeF nsz = g.MeasureString(names[4], f);
+                    SizeF vsz = g.MeasureString(vals[4], f);
+                    if (nsz.Width > wName) wName = nsz.Width;
+                    if (vsz.Width > wVal) wVal = vsz.Width;
+                }
                 float w = wName + wVal + 30f * s;
-                float h = 20f * s + 4 * 16f * s + 6f * s;
+                float h = 20f * s + rows * 16f * s + 6f * s;
                 float px = hx + 12f * s;
                 if (px + w > _plot.Right) px = hx - w - 12f * s;
                 if (px < _plot.X) px = _plot.X;
@@ -375,12 +420,14 @@ namespace CnUs
                 using (SolidBrush ink = new SolidBrush(Theme.InkBody))
                 {
                     g.DrawString(header, fb, ink, px + 10f * s, py + 4f * s);
-                    for (int si = 0; si < 4; si++)
+                    for (int si = 0; si < rows; si++)
                     {
+                        bool vis = si < 4 ? VisibleSeries[si] : IndexVisible;
+                        Color sc = si < 4 ? Theme.SeriesColors[si] : Theme.SzIndex;
                         float ry = py + 20f * s + si * 16f * s + 3f * s;
-                        using (SolidBrush cb = new SolidBrush(VisibleSeries[si] ? Theme.SeriesColors[si] : Theme.Dim))
+                        using (SolidBrush cb = new SolidBrush(vis ? sc : Theme.Dim))
                             g.DrawString(names[si], f, cb, px + 10f * s, ry);
-                        using (SolidBrush vb = new SolidBrush(VisibleSeries[si] ? Theme.InkBody : Theme.Dim))
+                        using (SolidBrush vb = new SolidBrush(vis ? Theme.InkBody : Theme.Dim))
                             g.DrawString(vals[si], f, vb, px + w - wVal - 10f * s, ry);
                     }
                 }
@@ -394,25 +441,31 @@ namespace CnUs
                 float itemPad = 10f * s;
                 float swatch = 22f * s;
                 float gap = 18f * s;
-                float[] tw = new float[4];
+                // §11：第 5 项「深证成指 ×当前倍率」；隐藏时置灰（与图例既有行为一致）；
+                // 指数未加载（资源缺失/校验失败）时不显示该条
+                int n = 4 + (Index != null && Index.Loaded ? 1 : 0);
+                string[] labels = new string[n];
+                float[] tw = new float[n];
                 float total = 0f;
-                for (int si = 0; si < 4; si++)
+                for (int si = 0; si < n; si++)
                 {
-                    tw[si] = g.MeasureString(DataStore.SeriesNames[si], f).Width;
-                    total += swatch + 6f * s + tw[si] + (si < 3 ? gap : 0f);
+                    labels[si] = si < 4 ? DataStore.SeriesNames[si] : ScaleUtil.LegendText(_indexScale);
+                    tw[si] = g.MeasureString(labels[si], f).Width;
+                    total += swatch + 6f * s + tw[si] + (si < n - 1 ? gap : 0f);
                 }
                 float x = (Width - total) / 2f;
                 float y = _plot.Bottom + 30f * s;
-                for (int si = 0; si < 4; si++)
+                for (int si = 0; si < n; si++)
                 {
-                    Color c = VisibleSeries[si] ? Theme.SeriesColors[si] : Theme.Dim;
-                    using (Pen pen = new Pen(c, (float)(2.25 * g.DpiX / 72.0)))
+                    bool vis = si < 4 ? VisibleSeries[si] : IndexVisible;
+                    Color c = vis ? Theme.SeriesColors[si] : Theme.Dim;
+                    using (Pen pen = new Pen(c, (float)((si < 4 ? 2.25 : 1.5) * g.DpiX / 72.0)))
                     {
-                        if (!DataStore.SeriesIsRate[si]) pen.DashStyle = DashStyle.Dash;
+                        if (si < 4 && !DataStore.SeriesIsRate[si]) pen.DashStyle = DashStyle.Dash;
                         g.DrawLine(pen, x, y + 5f * s, x + swatch, y + 5f * s);
                     }
-                    using (SolidBrush tb = new SolidBrush(VisibleSeries[si] ? Theme.AxisText : Theme.Dim))
-                        g.DrawString(DataStore.SeriesNames[si], f, tb, x + swatch + 6f * s, y - 4f * s);
+                    using (SolidBrush tb = new SolidBrush(vis ? Theme.AxisText : Theme.Dim))
+                        g.DrawString(labels[si], f, tb, x + swatch + 6f * s, y - 4f * s);
                     x += swatch + 6f * s + tw[si] + gap;
                 }
             }
@@ -478,6 +531,238 @@ namespace CnUs
         private static int Clamp(int v, int lo, int hi)
         {
             return v < lo ? lo : (v > hi ? hi : v);
+        }
+
+        // ------------------------------------------------------------ §11 深证成指
+
+        /// <summary>可见月份行的窗口（EnsureYRange 顺带更新；PaintChart 复用）。</summary>
+        private int _visI0 = 0, _visI1 = 0;
+
+        /// <summary>
+        /// 纵轴范围：可见的四条月度系列（+ 可见的指数曲线 ×k）在窗口内的值域，
+        /// 始终包含 0，外加 6% / ≥0.15 的内边距；负值深度达半个刻度以上时把下界
+        /// 对齐到负刻度（原 PaintChart 内联实现逐字搬移，四条月线行为不变）。
+        /// 公开给 --dump-state 的无头像素换算（index.queried 的 y_pixel）：
+        /// EnsurePlotRect 之后调用，YOf() 与真实绘制用同一份范围。
+        /// </summary>
+        public void EnsureYRange()
+        {
+            int i0 = Clamp((int)Math.Ceiling(_viewStart), 0, _store.Count - 1);
+            int i1 = Clamp((int)Math.Floor(_viewEnd), 0, _store.Count - 1);
+            if (i1 < i0) i1 = i0;
+            _visI0 = i0;
+            _visI1 = i1;
+
+            double vmin = double.MaxValue, vmax = double.MinValue;
+            for (int i = i0; i <= i1; i++)
+            {
+                for (int si = 0; si < 4; si++)
+                {
+                    if (!VisibleSeries[si]) continue;
+                    double? v = _store.Values[si][i];
+                    if (v.HasValue)
+                    {
+                        if (v.Value < vmin) vmin = v.Value;
+                        if (v.Value > vmax) vmax = v.Value;
+                    }
+                }
+            }
+            // §11 S4：指数曲线可见时，其（收盘 × k）在窗口内的值域参与纵轴范围
+            if (IndexVisible && Index != null && Index.Loaded)
+            {
+                int a = IndexFirstVisible();
+                int b = IndexLastVisible();
+                for (int j = a; j <= b; j++)
+                {
+                    double v = Index.Closes[j] * _indexScale;
+                    if (v < vmin) vmin = v;
+                    if (v > vmax) vmax = v;
+                }
+            }
+            if (vmin > vmax) { vmin = 0.0; vmax = 1.0; }
+            if (vmin > 0.0) vmin = 0.0;
+            if (vmax < 0.0) vmax = 0.0;
+            double padv = Math.Max((vmax - vmin) * 0.06, 0.15);
+            _yMin = vmin - padv;
+            _yMax = vmax + padv;
+            // 负刻度对齐（原内联实现的注释与规则）：窗口内有负值时至少给出一个负
+            // 刻度——把下界对齐到下一个负刻度；仅当负向深度已达半个刻度以上才扩展。
+            if (_yMin < 0.0)
+            {
+                double step = NiceScale.Step(_yMax - _yMin, 8);
+                double firstTick = Math.Ceiling(_yMin / step) * step;
+                if (firstTick >= -1e-9 && _yMin <= firstTick - 0.5 * step)
+                    _yMin = firstTick - step;
+            }
+        }
+
+        /// <summary>月行键（悬停月份）→ 不晚于该月月末的最近日线下标（无则 -1）。</summary>
+        private int IndexOnOrBeforeMonthEnd(int monthKey)
+        {
+            if (Index == null || Index.Count == 0) return -1;
+            int y = MonthUtil.Year(monthKey), m = MonthUtil.Month(monthKey);
+            int dEnd = DateTime.DaysInMonth(y, m);
+            return Index.IndexOnOrBefore(y * 10000 + m * 100 + dEnd);
+        }
+
+        /// <summary>
+        /// 交易日（int yyyyMMdd）→ 现有「月行索引」坐标（§11：与四条月线共用同一
+        /// X 轴）：月初 = 整数行；当月第 d 天落在该行内 (d-1)/当月天数 的位置。
+        /// 月份行缺失（补录跳月）时按相邻两行的月份键线性插值；早于/晚于全部行时
+        /// 按首/末行的月份键外推（点落在窗口外，由可见区间裁剪处理）。
+        /// </summary>
+        public double RowIndexOfDate(int dateInt)
+        {
+            int y = dateInt / 10000, m = dateInt / 100 % 100, d = dateInt % 100;
+            int key = MonthUtil.Key(y, m);
+            int n = _store.Count;
+            if (n == 0) return 0.0;
+            int i = _store.IndexAtOrAfter(key);
+            double rowStart;
+            if (i < n && _store.Rows[i].MonthKey == key) rowStart = i;
+            else if (i <= 0) rowStart = (double)(key - _store.Rows[0].MonthKey);
+            else if (i >= n) rowStart = (double)(n - 1 + (key - _store.Rows[n - 1].MonthKey));
+            else
+            {
+                int kPrev = _store.Rows[i - 1].MonthKey, kNext = _store.Rows[i].MonthKey;
+                rowStart = (i - 1) + (double)(key - kPrev) / (double)(kNext - kPrev);
+            }
+            int dim = DateTime.DaysInMonth(y, m);
+            return rowStart + (double)(d - 1) / (double)dim;
+        }
+
+        /// <summary>二分：RowIndexOfDate 关于日期单调，找第一个 ≥ row 的日线下标。</summary>
+        private int IndexFirstAtOrAfterRow(double row)
+        {
+            int lo = 0, hi = Index.Dates.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (RowIndexOfDate(Index.Dates[mid]) < row) lo = mid + 1; else hi = mid;
+            }
+            return lo;
+        }
+
+        /// <summary>二分：最后一个 RowIndexOfDate(Dates[j]) ≤ row 的日线下标。</summary>
+        private int IndexLastAtOrBeforeRow(double row)
+        {
+            int lo = 0, hi = Index.Dates.Length;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (RowIndexOfDate(Index.Dates[mid]) <= row) lo = mid + 1; else hi = mid;
+            }
+            return lo - 1;
+        }
+
+        private int IndexFirstVisible()
+        {
+            if (Index == null || Index.Count == 0) return 0;
+            return IndexFirstAtOrAfterRow(_viewStart);
+        }
+
+        private int IndexLastVisible()
+        {
+            if (Index == null || Index.Count == 0) return -1;
+            return IndexLastAtOrBeforeRow(_viewEnd);
+        }
+
+        /// <summary>画指数日线（§11 S4/S6）：细实线 1.5pt（四条主线 2.25pt），细于主线
+        /// 且不与「利率实线 / CPI 虚线」的线型编码冲突（指数恒为实线）。窗口外的点
+        /// 不送 DrawLines：二分取可见区间，两端各多带一个点保证线段连到绘图区边缘。</summary>
+        private void DrawIndexSeries(Graphics g, float dpi)
+        {
+            if (!IndexVisible || Index == null || !Index.Loaded || _plot.Width <= 0) return;
+            int n = Index.Count;
+            int first = IndexFirstAtOrAfterRow(_viewStart) - 1;   // 左端多带一个点
+            int last = IndexLastAtOrBeforeRow(_viewEnd) + 1;      // 右端多带一个点
+            if (first < 0) first = 0;
+            if (last > n - 1) last = n - 1;
+            if (last - first < 1) return;
+            using (Pen pen = new Pen(Theme.SzIndex, (float)(1.5 * dpi / 72.0)))
+            {
+                List<PointF> pts = new List<PointF>(last - first + 1);
+                for (int j = first; j <= last; j++)
+                    pts.Add(new PointF(XOf(RowIndexOfDate(Index.Dates[j])),
+                                       YOf(Index.Closes[j] * _indexScale)));
+                List<PointF> reduced = DecimateByPixel(pts);
+                if (reduced.Count >= 2) g.DrawLines(pen, reduced.ToArray());
+            }
+        }
+
+        /// <summary>
+        /// 每像素列多点时抽稀（§11：窗口很宽时点数可达数千，须几十毫秒内画完）：
+        /// 按整数像素列分桶，每桶保留首点、最小点、最大点、末点（按出现顺序输出），
+        /// 逐列纵向值域（视觉包络）不变，线段仍连续；每列至多 4 点，总点数
+        /// ≤ 4 ×（绘图区宽 + 2）。
+        /// </summary>
+        private static List<PointF> DecimateByPixel(List<PointF> pts)
+        {
+            if (pts.Count < 3) return pts;
+            List<PointF> outPts = new List<PointF>(Math.Min(pts.Count, 4096));
+            int curCol = int.MinValue;
+            PointF first = PointF.Empty, last = PointF.Empty, minP = PointF.Empty, maxP = PointF.Empty;
+            int minIdx = 0, maxIdx = 0;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                PointF p = pts[i];
+                int col = (int)Math.Floor(p.X);
+                if (col != curCol)
+                {
+                    if (curCol != int.MinValue)
+                        FlushBucket(outPts, first, minP, maxP, last, minIdx < maxIdx);
+                    curCol = col;
+                    first = p;
+                    last = p;
+                    minP = p;
+                    maxP = p;
+                    minIdx = i;
+                    maxIdx = i;
+                }
+                else
+                {
+                    last = p;
+                    if (p.Y < minP.Y) { minP = p; minIdx = i; }
+                    else if (p.Y > maxP.Y) { maxP = p; maxIdx = i; }
+                }
+            }
+            if (curCol != int.MinValue)
+                FlushBucket(outPts, first, minP, maxP, last, minIdx < maxIdx);
+            return outPts;
+        }
+
+        private static void FlushBucket(List<PointF> outPts, PointF first, PointF minP,
+            PointF maxP, PointF last, bool minFirst)
+        {
+            AppendPt(outPts, first);
+            if (minFirst) { AppendPt(outPts, minP); AppendPt(outPts, maxP); }
+            else { AppendPt(outPts, maxP); AppendPt(outPts, minP); }
+            AppendPt(outPts, last);
+        }
+
+        private static void AppendPt(List<PointF> list, PointF p)
+        {
+            if (list.Count > 0)
+            {
+                PointF q = list[list.Count - 1];
+                if (Math.Abs(q.X - p.X) < 0.02 && Math.Abs(q.Y - p.Y) < 0.02) return;
+            }
+            list.Add(p);
+        }
+
+        /// <summary>查询交易日（--index-date 解析结果）的曲线像素位置：x = 该交易日的
+        /// X（月行索引坐标），y = YOf(收盘 × k)。截图像素断言（X2）与此共用换算。
+        /// 需要 _plot / _yMin / _yMax 已就绪（EnsurePlotRect + EnsureYRange 之后）。</summary>
+        public bool TryGetIndexPointPixel(int dateInt, out float x, out float y)
+        {
+            x = 0f;
+            y = 0f;
+            if (Index == null || !Index.Loaded || _plot.Width <= 0) return false;
+            int j = Index.IndexOnOrBefore(dateInt);
+            if (j < 0) return false;
+            x = XOf(RowIndexOfDate(Index.Dates[j]));
+            y = YOf(Index.Closes[j] * _indexScale);
+            return true;
         }
 
         // ------------------------------------------------------------ 交互

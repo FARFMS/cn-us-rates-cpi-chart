@@ -37,6 +37,9 @@ namespace CnUs
         public int Dpi;             // --dpi：测试用强制布局 DPI（0=跟随系统；96/144 等）
         public double ZoomFactor;   // --zoom：启动后以视图中心缩放（>1 放大；与滚轮同一路径）
         public int PanPixels;       // --pan：启动后按像素平移视图（>0=看更早月份；与拖动同一路径）
+        public string IndexDate;    // §11 --index-date <YYYY-MM-DD>：回显该日或其最近交易日的收盘
+        public string IndexScaleText; // §11 --index-scale <1|1/10000|0.0004|…>：无头设置缩放比例（规则同 UI）
+        public bool IndexHidden;    // §11 --index-hidden：初始隐藏深证成指曲线
 
         private static readonly string[] ViewTokens = new string[] { "all", "10y", "5y", "3y", "1y", "2000", "custom" };
 
@@ -48,6 +51,9 @@ namespace CnUs
                 "  --from <YYYY-MM>  --to <YYYY-MM>  自定义起止（接受 YYYY-MM-DD，按月对齐）\n" +
                 "  --hover <YYYY-MM>                 悬停月份（配 --screenshot / --dump-state）\n" +
                 "  --hidden <名称,名称,...>          初始隐藏的系列（中国利率 / 中国CPI同比 / 美国联邦基金利率 / 美国CPI同比）\n" +
+                "  --index-date <YYYY-MM-DD>         查询深证成指：回显该日或其最近交易日的收盘（配 --dump-state）\n" +
+                "  --index-scale <1|1/10|…|1/10000|0.0004>  深证成指缩放比例（解析与夹紧同界面；越界夹到 [1/10000,1]，非法回退默认）\n" +
+                "  --index-hidden                    初始隐藏深证成指曲线\n" +
                 "  --data-dir <目录>                 用户数据目录（默认 %LOCALAPPDATA%\\中美利率与CPI四曲线）\n" +
                 "  --dump-state                      向 stdout 输出 JSON 状态，退出码 0\n" +
                 "  --add <YYYY-MM;v;v;v;v>           补录一行（与「添加数据」按钮同一代码路径；空段=留空）\n" +
@@ -68,7 +74,8 @@ namespace CnUs
                 string a = args[i];
                 bool needsVal = a == "--screenshot" || a == "--view" || a == "--from" || a == "--to"
                     || a == "--hover" || a == "--hidden" || a == "--data-dir" || a == "--add" || a == "--delete-month"
-                    || a == "--test-endpoint" || a == "--dpi" || a == "--zoom" || a == "--pan";
+                    || a == "--test-endpoint" || a == "--dpi" || a == "--zoom" || a == "--pan"
+                    || a == "--index-date" || a == "--index-scale";
                 string val = null;
                 if (needsVal)
                 {
@@ -126,6 +133,17 @@ namespace CnUs
                         throw new UsageException("--pan 取值应为整数像素，实际 " + val);
                     o.PanPixels = v;
                 }
+                else if (a == "--index-date")
+                {
+                    // 严格 YYYY-MM-DD（真实日历日期）：坏值 → 退出码 2（与 --from 等同一口径）
+                    Try(delegate { IndexSeries.ParseDateInt(val); }, "--index-date");
+                    o.IndexDate = val;
+                }
+                else if (a == "--index-scale")
+                {
+                    o.IndexScaleText = val;   // 解析/夹紧在 MainForm.ApplyOptions（与 UI 同一路径），非法回退默认
+                }
+                else if (a == "--index-hidden") o.IndexHidden = true;
                 else throw new UsageException("未知参数: " + a);
             }
             // 月份格式校验（坏值 → 退出码 2）
@@ -257,20 +275,9 @@ namespace CnUs
             MainForm form = new MainForm(store, user, online, dataDir, o.Dpi);
             form.ApplyOptions(o);
 
-            if (o.DumpState)
-            {
-                // 不依赖 Console.OutputEncoding（重定向时按系统代码页写，会变 GBK）：
-                // 直接向 stdout 写 UTF-8 字节，保证测试端按 utf-8 读取。
-                using (Stream stdout = Console.OpenStandardOutput())
-                {
-                    byte[] bytes = Encoding.UTF8.GetBytes(form.BuildDumpState());
-                    stdout.Write(bytes, 0, bytes.Length);
-                    stdout.Flush();
-                }
-                form.Dispose();
-                return 0;
-            }
-
+            // §11：--screenshot 与 --dump-state 可组合（先真实渲染截图，再输出状态）——
+            // dump-state 因此带上 paint_ms（最近一次完整 OnPaint 的实测耗时），
+            // 像素断言与性能取证一次运行完成。
             if (o.Screenshot != null)
             {
                 string shotPath = Path.GetFullPath(o.Screenshot);
@@ -299,7 +306,26 @@ namespace CnUs
                         bmp.Save(shotPath, ImageFormat.Png);
                     }
                 }
-                form.Close();
+                if (!o.DumpState)
+                {
+                    form.Close();
+                    return 0;
+                }
+                // 组合模式（--screenshot + --dump-state）：继续走下面的状态输出；
+                // 窗体由 dump 分支的 Dispose() 统一关闭
+            }
+
+            if (o.DumpState)
+            {
+                // 不依赖 Console.OutputEncoding（重定向时按系统代码页写，会变 GBK）：
+                // 直接向 stdout 写 UTF-8 字节，保证测试端按 utf-8 读取。
+                using (Stream stdout = Console.OpenStandardOutput())
+                {
+                    byte[] bytes = Encoding.UTF8.GetBytes(form.BuildDumpState());
+                    stdout.Write(bytes, 0, bytes.Length);
+                    stdout.Flush();
+                }
+                form.Dispose();
                 return 0;
             }
 

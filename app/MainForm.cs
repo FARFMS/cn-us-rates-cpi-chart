@@ -1,8 +1,13 @@
 // 作者：王虹峰 <wanghongfeng@mozihealthcare.cn>
-// MainForm.cs — 主窗口：标题、四张读数卡、区间预设与自定义起止、四条曲线显隐、
-// 图表、脚注（沿用工作簿文案）、「添加数据」「更新数据（联网，app/OnlineUpdate.cs）」
-// 「恢复内置数据」、联网更新状态行（非模态，按 S4 区分失败原因）。
+// MainForm.cs — 主窗口：标题、五张读数卡（§11 起第五张为深证成指）、区间预设与
+// 自定义起止、五条曲线显隐、深证成指缩放比例（可编辑下拉，1/1~1/10000 或手输）、
+// 图表、脚注（沿用工作簿文案 + §11 指数口径）、「添加数据」「更新数据（联网，
+// app/OnlineUpdate.cs）」「恢复内置数据」、联网更新状态行（非模态，按 S4 区分失败原因）。
 // 区间口径与工作簿一致：近N年=最新月-（12N-1）个月、2000年以来、全部。
+// §11：深证成指（399001 日线）为独立日线序列（app/IndexSeries.cs，内置资源
+// CnUs.SzIndexCsv）：加载失败不影响启动（无曲线、读数卡「—」、dump-state 如实
+// 报告）；缩放比例记住在 <数据目录>\ui_settings.txt（沿用 --add 的 CLI 持久化
+// 语义；无头 dump 不主动写文件）。
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -26,17 +31,23 @@ namespace CnUs
         private Bitmap _measureBmp;      // 强制 DPI 时的测量画布（按该分辨率测量文字）
         private Graphics _measureG;
 
+        // §11：深证成指日线序列（内置资源；下一批联网更新会替换/延伸它）
+        private readonly IndexSeries _index;
+
         private Label _lblTitle, _lblSubtitle, _lblPreset, _lblFrom, _lblTo, _lblWindow;
-        private Label _lblFoot1, _lblFoot2, _lblCheck, _lblUpdate;
+        private Label _lblFoot1, _lblFoot2, _lblFoot3, _lblCheck, _lblUpdate;
+        private Label _lblScale, _lblScaleHint;
         private ComboBox _cboPreset;
+        private ComboBox _cboScale;             // §11：缩放比例（可编辑：快捷档 + 手输）
         private DateTimePicker _dtpFrom, _dtpTo;
-        private CheckBox[] _chk = new CheckBox[4];
+        private CheckBox[] _chk = new CheckBox[5];
         private Button _btnAdd, _btnUpdate, _btnReset;
-        private ReadingCard[] _cards = new ReadingCard[4];
+        private ReadingCard[] _cards = new ReadingCard[5];
         private ChartControl _chart;
         private ToolTip _tip;
         private string _windowText = "";
         private int _intendedHover = -1;   // --hover 指定的悬停（无头渲染用）
+        private int _indexQueryDate = -1;  // --index-date 指定的查询日（yyyyMMdd；-1 = 未指定）
         private bool _updating;            // 联网更新进行中（防重入）
         private bool _updateStatusWarn;    // 状态行是否用警示色（独审建议 c）
         private bool _customFromTouched;   // 「自定义起」已被设定（用户手动改或 --from）——同步默认值时不再动它
@@ -50,6 +61,8 @@ namespace CnUs
         // 与工作簿「总览」B42/B43 逐字相同（末句改为与 exe 操作一致的指引）
         private const string Foot1 = "悬停曲线可查看数值提示 · 空白月份为官方未发布或数据文件未收录，曲线断开属真实状态 · 加新数据点「添加数据」";
         private const string Foot2 = "数据来源：人民银行/中国货币网(LPR) · 国家统计局/IMF·IFS(中国CPI) · 美联储 H.15/FRED (FEDFUNDS) · BLS (CPIAUCSL)";
+        // §11：深证成指口径与来源（原话建议文案，详见 REQUIREMENTS §11）
+        private const string Foot3 = "深证成指（399001）：日线收盘点位，数据来自国证指数网；1991-04-03 起，基日 1994-07-20 = 1000 点，之前为回溯计算值；图上按缩放比例绘制。";
 
         public int CurrentDpi { get { return (int)Math.Round(_dpi); } }
 
@@ -87,7 +100,18 @@ namespace CnUs
             BackColor = Color.White;
             MinimumSize = new Size((int)(1100 * _sc), (int)(640 * _sc));
 
+            // §11：启动即加载内置日线（唯一来源；下一批联网更新再加来源）。
+            // LoadEmbedded 不抛：失败 → 空序列 + Error，界面降级（无指数曲线、
+            // 读数卡「—」、--dump-state 的 index.error 如实报告），启动不受影响。
+            _index = IndexSeries.LoadEmbedded();
+
             CreateControls();
+            _chart.Index = _index;
+            // §11 S5：记住的缩放比例（<数据目录>\ui_settings.txt）——存在且合法则
+            // 作为初始值（默认 1/1000）；--index-scale（ApplyOptions）之后仍可覆盖。
+            double? saved = LoadScaleSetting();
+            if (saved.HasValue) _chart.IndexScale = saved.Value;
+            _cboScale.Text = ScaleUtil.Text(_chart.IndexScale);
             ClientSize = new Size((int)(1180 * _sc), (int)(780 * _sc));
             LayoutAll();
             // 「当前窗口」标签始终显示实际可见的月份（缩放/平移后跟随）
@@ -203,11 +227,11 @@ namespace CnUs
             _lblSubtitle.AutoSize = true;
             _lblSubtitle.BackColor = Color.Transparent;
 
-            for (int si = 0; si < 4; si++)
+            for (int si = 0; si < 5; si++)
             {
                 _cards[si] = new ReadingCard();
                 _cards[si].Accent = Theme.SeriesColors[si];
-                _cards[si].Title = DataStore.SeriesNames[si];
+                _cards[si].Title = si < 4 ? DataStore.SeriesNames[si] : IndexSeries.Name;
             }
 
             _lblPreset = new Label();
@@ -283,18 +307,19 @@ namespace CnUs
             _lblCheck.AutoSize = true;
             _lblCheck.BackColor = Color.Transparent;
 
-            for (int si = 0; si < 4; si++)
+            for (int si = 0; si < 5; si++)
             {
                 int captured = si;
                 _chk[si] = new CheckBox();
-                _chk[si].Text = DataStore.SeriesNames[si];
+                _chk[si].Text = si < 4 ? DataStore.SeriesNames[si] : IndexSeries.Name;
                 _chk[si].Font = Theme.Font(9f);
                 _chk[si].ForeColor = Theme.SeriesColors[si];
                 _chk[si].Checked = true;
                 _chk[si].AutoCheck = true;
                 _chk[si].CheckedChanged += delegate
                 {
-                    _chart.VisibleSeries[captured] = _chk[captured].Checked;
+                    if (captured < 4) _chart.VisibleSeries[captured] = _chk[captured].Checked;
+                    else _chart.IndexVisible = _chk[captured].Checked;   // §11 第五条曲线同行为
                     // 取消勾选后图例（复选框）的色字置灰，表达“当前已隐藏”；重新勾选恢复系列色
                     _chk[captured].ForeColor = _chk[captured].Checked
                         ? Theme.SeriesColors[captured]
@@ -302,6 +327,38 @@ namespace CnUs
                     _chart.Invalidate();
                 };
             }
+
+            // §11 S5：缩放比例（可编辑下拉）——快捷档 1/1、1/10、1/100、1/1000、
+            // 1/10000，也可手输「1/N」或小数（如 1/250、0.0004）；越界夹紧到
+            // [1/10000, 1]；非法输入回退上一个有效值并用旁边提示行说明（非模态）
+            _lblScale = new Label();
+            _lblScale.Text = "缩放比例";
+            _lblScale.Font = Theme.Font(10f);
+            _lblScale.ForeColor = Theme.InkBody;
+            _lblScale.AutoSize = true;
+            _lblScale.BackColor = Color.Transparent;
+
+            _cboScale = new ComboBox();
+            _cboScale.DropDownStyle = ComboBoxStyle.DropDown;   // 可编辑
+            _cboScale.Font = Theme.Font(10f);
+            foreach (string it in ScaleUtil.QuickItems) _cboScale.Items.Add(it);
+            _cboScale.Text = ScaleUtil.Text(ScaleUtil.Default);
+            // 用户提交（下拉选择 / 回车 / 输入后失焦）→ 解析与夹紧同命令行规则
+            _cboScale.SelectionChangeCommitted += delegate { ApplyScaleFromUi(); };
+            _cboScale.KeyDown += delegate(object sender, KeyEventArgs e)
+            {
+                if (e.KeyCode == Keys.Enter) { ApplyScaleFromUi(); e.Handled = true; e.SuppressKeyPress = true; }
+            };
+            _cboScale.Validated += delegate { ApplyScaleFromUi(); };
+
+            // 非模态提示行（与按钮同一行左侧，平时为空）：非法输入回退时说明
+            _lblScaleHint = new Label();
+            _lblScaleHint.Text = "";
+            _lblScaleHint.Font = Theme.Font(9f);
+            _lblScaleHint.ForeColor = Theme.Warning;
+            _lblScaleHint.AutoSize = false;
+            _lblScaleHint.BackColor = Color.Transparent;
+            _lblScaleHint.TextAlign = ContentAlignment.MiddleLeft;
 
             _btnAdd = new Button();
             _btnAdd.Text = "添加数据";
@@ -329,6 +386,7 @@ namespace CnUs
 
             _tip = new ToolTip();
             _tip.SetToolTip(_btnUpdate, "联网取最新公共数据快照（jsDelivr CDN，详见状态行）");
+            _tip.SetToolTip(_cboScale, "深证成指的纵轴倍率：可下拉或手输 1/N、小数（范围 1/10000–1）；读数与悬停始终显示原始点位");
 
             // 联网更新状态行（非模态：结果/失败原因都在这里说，不弹阻塞对话框）
             _lblUpdate = new Label();
@@ -353,9 +411,15 @@ namespace CnUs
             _lblFoot2.ForeColor = Theme.InkCaption;
             _lblFoot2.BackColor = Color.Transparent;
 
+            _lblFoot3 = new Label();
+            _lblFoot3.Text = Foot3;
+            _lblFoot3.Font = Theme.Font(9f);
+            _lblFoot3.ForeColor = Theme.InkCaption;
+            _lblFoot3.BackColor = Color.Transparent;
+
             Controls.Add(_lblTitle);
             Controls.Add(_lblSubtitle);
-            for (int si = 0; si < 4; si++) Controls.Add(_cards[si]);
+            for (int si = 0; si < 5; si++) Controls.Add(_cards[si]);
             Controls.Add(_lblPreset);
             Controls.Add(_cboPreset);
             Controls.Add(_lblFrom);
@@ -364,14 +428,18 @@ namespace CnUs
             Controls.Add(_dtpTo);
             Controls.Add(_lblWindow);
             Controls.Add(_lblCheck);
-            for (int si = 0; si < 4; si++) Controls.Add(_chk[si]);
+            for (int si = 0; si < 5; si++) Controls.Add(_chk[si]);
+            Controls.Add(_lblScale);
+            Controls.Add(_cboScale);
             Controls.Add(_btnAdd);
             Controls.Add(_btnUpdate);
             Controls.Add(_btnReset);
+            Controls.Add(_lblScaleHint);
             Controls.Add(_lblUpdate);
             Controls.Add(_chart);
             Controls.Add(_lblFoot1);
             Controls.Add(_lblFoot2);
+            Controls.Add(_lblFoot3);
         }
 
         private bool IsCustom
@@ -432,9 +500,10 @@ namespace CnUs
             _lblSubtitle.Location = new Point((int)pad, (int)y);
             y += 24f * s;
 
-            float cardW = (W - 2 * pad - 3 * gap) / 4f;
+            // §11：五张卡一行（宽度重算；窗口默认尺寸不变）
+            float cardW = (W - 2 * pad - 4 * gap) / 5f;
             float cardH = 78f * s;
-            for (int si = 0; si < 4; si++)
+            for (int si = 0; si < 5; si++)
                 _cards[si].SetBounds((int)(pad + si * (cardW + gap)), (int)y, (int)cardW, (int)cardH);
             y += cardH + 12f * s;
 
@@ -453,32 +522,48 @@ namespace CnUs
             _lblWindow.Location = new Point((int)(W - pad - _lblWindow.Width), (int)(y + 5f * s));
             y += 32f * s;
 
+            // 显隐行：五个复选框 + 缩放比例（§11 工具行）。复选框从 172 收窄到 166
+            // （文案最长的「美国联邦基金利率」约 124px，仍富余）；「缩放比例」标签
+            // 用固定步进 66f*s（同「自定义起/止」的既有写法——AutoSize 标签在
+            // --dpi 强制/真实 DPI 不一致时实测宽度不可作布局依据）；行高按可编辑
+            // 下拉的自动高度（约 31px，随字体 DPI）留足 36，避免与下一行按钮叠压。
             x = pad;
             _lblCheck.Location = new Point((int)x, (int)(y + 3f * s));
             x += 64f * s;
-            for (int si = 0; si < 4; si++)
+            for (int si = 0; si < 5; si++)
             {
-                _chk[si].SetBounds((int)x, (int)y, (int)(172f * s), (int)(24f * s));
-                x += 174f * s;
+                _chk[si].SetBounds((int)x, (int)y, (int)(166f * s), (int)(24f * s));
+                x += 168f * s;
             }
+            x += 14f * s;
+            _lblScale.Location = new Point((int)x, (int)(y + 5f * s));
+            x += 66f * s;
+            _cboScale.SetBounds((int)x, (int)y, (int)(78f * s), (int)(26f * s));
+            y += 36f * s;
+
+            // 按钮行（自显隐行换行而来）+ 缩放比例非模态提示（左，平时为空）
             float bwAdd = 92f * s, bwUpd = 92f * s, bwRst = 112f * s;
             float bx = W - pad - (bwAdd + bwUpd + bwRst + 2 * 8f * s);
-            _btnAdd.SetBounds((int)bx, (int)(y - 2f * s), (int)bwAdd, (int)(28f * s));
-            _btnUpdate.SetBounds((int)(bx + bwAdd + 8f * s), (int)(y - 2f * s), (int)bwUpd, (int)(28f * s));
-            _btnReset.SetBounds((int)(bx + bwAdd + bwUpd + 16f * s), (int)(y - 2f * s), (int)bwRst, (int)(28f * s));
-            y += 30f * s;
+            _btnAdd.SetBounds((int)bx, (int)y, (int)bwAdd, (int)(28f * s));
+            _btnUpdate.SetBounds((int)(bx + bwAdd + 8f * s), (int)y, (int)bwUpd, (int)(28f * s));
+            _btnReset.SetBounds((int)(bx + bwAdd + bwUpd + 16f * s), (int)y, (int)bwRst, (int)(28f * s));
+            _lblScaleHint.SetBounds((int)pad, (int)(y + 4f * s),
+                (int)Math.Max(0f, bx - 8f * s - pad), (int)(18f * s));
+            y += 32f * s;
 
             // 联网更新状态行（位于按钮行与图表之间，独占一整行：非模态状态文字）
             _lblUpdate.SetBounds((int)pad, (int)(y + 1f * s), (int)(W - 2 * pad), (int)(16f * s));
             y += 21f * s;
 
-            float footH = 42f * s;
+            // §11：脚注三行（原两行 + 指数口径与来源），图表相应让出 21px
+            float footH = 63f * s;
             int chartH = (int)(H - y - footH - 6f * s);
             if (chartH < (int)(60f * s)) chartH = (int)(60f * s);
             _chart.SetBounds((int)pad, (int)y, (int)(W - 2 * pad), chartH);
 
-            _lblFoot1.SetBounds((int)pad, (int)(H - 36f * s), (int)(W - 2 * pad), (int)(16f * s));
-            _lblFoot2.SetBounds((int)pad, (int)(H - 19f * s), (int)(W - 2 * pad), (int)(16f * s));
+            _lblFoot1.SetBounds((int)pad, (int)(H - 53f * s), (int)(W - 2 * pad), (int)(16f * s));
+            _lblFoot2.SetBounds((int)pad, (int)(H - 36f * s), (int)(W - 2 * pad), (int)(16f * s));
+            _lblFoot3.SetBounds((int)pad, (int)(H - 19f * s), (int)(W - 2 * pad), (int)(16f * s));
         }
 
         /// <summary>数据变化后全量刷新：读数卡、副标题、窗口与图表。</summary>
@@ -500,6 +585,22 @@ namespace CnUs
                 _cards[si].Title = DataStore.SeriesNames[si];
                 _cards[si].Invalidate();
             }
+            // §11：第五张读数卡「深证成指」——值显示原始点位（千分位、2 位小数），
+            // 下行显示最新交易日；序列未加载（资源缺失/校验失败）时显示「—」
+            if (_index.Loaded)
+            {
+                int li = _index.Count - 1;
+                _cards[4].Title = IndexSeries.Name;
+                _cards[4].ValueText = ValueText.IndexPoints(_index.Closes[li]);
+                _cards[4].MonthText = "最新 " + IndexSeries.DateText(_index.Dates[li]);
+            }
+            else
+            {
+                _cards[4].Title = IndexSeries.Name;
+                _cards[4].ValueText = "—";
+                _cards[4].MonthText = "（暂无数据）";
+            }
+            _cards[4].Invalidate();
             _lblSubtitle.Text = string.Format(CultureInfo.InvariantCulture,
                 "月度 · {0} 至 {1} · 添加数据后曲线自动延伸",
                 MonthUtil.Text(_store.FirstKey), MonthUtil.Text(_store.LastDataKey));
@@ -558,6 +659,12 @@ namespace CnUs
         {
             StartPosition = FormStartPosition.Manual;
             Location = new Point(-8000, -8000);
+            // §11 期间实测（2026-12-07）：--screenshot 显示离屏窗口时，Explorer 会为
+            // 其任务栏按钮解析程序名并写 HKCU MuiCache（...观澜.exe.FriendlyAppName，
+            // 由系统写、非程序写）——E1-7「无污染」曾因此环境性变红（HEAD 的原版
+            // exe 同样触发）。无头截图窗口本就不该出现在任务栏：不建任务栏按钮即
+            // 不触发该解析；交互模式不受影响（照常有任务栏按钮与图标）。
+            ShowInTaskbar = false;
         }
 
         /// <summary>无头渲染（--screenshot）前把悬停复位为 --hover 指定值（默认 -1），
@@ -604,6 +711,18 @@ namespace CnUs
                 if (o.Hidden.Contains(DataStore.SeriesNames[si]))
                     _chk[si].Checked = false;
             }
+            // §11：指数三项命令行设置（无头/测试用）。--index-scale 的解析与夹紧
+            // 规则同 UI（ScaleUtil）；显式给出且合法时按 --add 的语义落盘记住；
+            // 非法输入（如 abc）不改动当前值（保持默认或设置文件里的值）
+            if (o.IndexHidden) _chk[4].Checked = false;
+            if (o.IndexDate != null)
+                _indexQueryDate = IndexSeries.ParseDateInt(o.IndexDate);
+            if (o.IndexScaleText != null)
+            {
+                double k;
+                if (ScaleUtil.TryParse(o.IndexScaleText, out k))
+                    SetIndexScale(ScaleUtil.Clamp(k), true);
+            }
             if (o.Hover != null)
             {
                 _intendedHover = _store.IndexOfKey(MonthUtil.KeyOf(o.Hover));
@@ -619,6 +738,72 @@ namespace CnUs
                 if (o.PanPixels != 0) _chart.PanByPixels(o.PanPixels);
                 UpdateWindowLabel();
             }
+        }
+
+        /// <summary>应用缩放比例（§11 S5）：图表即时重绘 + 下拉回显规范化文案；
+        /// persist=true 时记入 <数据目录>\ui_settings.txt（界面提交与 --index-scale 共用，
+        /// 与 --add 的 CLI 持久化同语义；无头 dump 不经此路径、不写文件）。</summary>
+        private void SetIndexScale(double k, bool persist)
+        {
+            _chart.IndexScale = k;
+            _cboScale.Text = ScaleUtil.Text(k);
+            _lblScaleHint.Text = "";
+            if (persist) SaveScaleSetting(k);
+        }
+
+        /// <summary>用户提交（下拉选择 / 回车 / 输入失焦）：解析 → 夹紧 → 应用并记住。
+        /// 非法输入回退上一个有效值，并在按钮行的非模态提示行说明（不弹模态框）。</summary>
+        private void ApplyScaleFromUi()
+        {
+            string input = _cboScale.Text;
+            double k;
+            if (ScaleUtil.TryParse(input, out k))
+            {
+                SetIndexScale(ScaleUtil.Clamp(k), true);
+                return;
+            }
+            double prev = _chart.IndexScale;
+            _cboScale.Text = ScaleUtil.Text(prev);
+            string shown = input == null ? "" : input.Trim();
+            if (shown.Length > 16) shown = shown.Substring(0, 16) + "…";
+            _lblScaleHint.Text = "缩放比例无法识别（" + shown + "），已回退 ×"
+                + ScaleUtil.Text(prev) + "；可输 1/N 或小数，范围 1/10000–1";
+        }
+
+        // §11 S5：记住的缩放比例——<数据目录>\ui_settings.txt（单行 index_scale=…；
+        // 读失败/坏值一律用默认 1/1000，不影响启动；读取不创建目录）
+        private const string SettingsFile = "ui_settings.txt";
+
+        private void SaveScaleSetting(double k)
+        {
+            try
+            {
+                Directory.CreateDirectory(_dataDir);
+                // 无 BOM 的 UTF-8：单行 ASCII 文本，读回/比对最简单（编码器默认带 BOM）
+                File.WriteAllText(Path.Combine(_dataDir, SettingsFile),
+                    "index_scale=" + ScaleUtil.Text(k) + "\r\n", new UTF8Encoding(false));
+            }
+            catch (Exception) { /* 写不进（目录只读/被占用）：本次不记住，不影响运行 */ }
+        }
+
+        private double? LoadScaleSetting()
+        {
+            try
+            {
+                string path = Path.Combine(_dataDir, SettingsFile);
+                if (!File.Exists(path)) return null;
+                string[] lines = File.ReadAllLines(path);
+                foreach (string line in lines)
+                {
+                    string t = line == null ? "" : line.Trim();
+                    if (!t.StartsWith("index_scale=", StringComparison.Ordinal)) continue;
+                    double k;
+                    if (ScaleUtil.TryParse(t.Substring(12), out k)) return ScaleUtil.Clamp(k);
+                    return null;   // 坏值：忽略，用默认
+                }
+            }
+            catch (Exception) { }
+            return null;
         }
 
         private void OnAddData()
@@ -739,7 +924,7 @@ namespace CnUs
             b.Append("{");
             AppendRect(b, "title", AutoRect(_lblTitle));
             AppendRect(b, "subtitle", AutoRect(_lblSubtitle));
-            for (int si = 0; si < 4; si++) AppendRect(b, "card" + si, _cards[si].Bounds);
+            for (int si = 0; si < 5; si++) AppendRect(b, "card" + si, _cards[si].Bounds);
             AppendRect(b, "preset_label", AutoRect(_lblPreset));
             AppendRect(b, "preset_combo", _cboPreset.Bounds);
             AppendRect(b, "from_label", AutoRect(_lblFrom));
@@ -748,14 +933,18 @@ namespace CnUs
             AppendRect(b, "to_picker", _dtpTo.Bounds);
             AppendRect(b, "window_label", AutoRectWindow());
             AppendRect(b, "check_label", AutoRect(_lblCheck));
-            for (int si = 0; si < 4; si++) AppendRect(b, "chk" + si, AutoRect(_chk[si]));
+            for (int si = 0; si < 5; si++) AppendRect(b, "chk" + si, AutoRect(_chk[si]));
+            AppendRect(b, "scale_label", AutoRect(_lblScale));          // §11
+            AppendRect(b, "scale_combo", _cboScale.Bounds);             // §11
             AppendRect(b, "btn_add", _btnAdd.Bounds);
             AppendRect(b, "btn_update", _btnUpdate.Bounds);
             AppendRect(b, "btn_reset", _btnReset.Bounds);
+            AppendRect(b, "scale_hint", _lblScaleHint.Bounds);          // §11（非模态提示行）
             AppendRect(b, "update_status", _lblUpdate.Bounds);
             AppendRect(b, "chart", _chart.Bounds);
             AppendRect(b, "foot1", _lblFoot1.Bounds);
             AppendRect(b, "foot2", _lblFoot2.Bounds);
+            AppendRect(b, "foot3", _lblFoot3.Bounds);
 
             // 测量用 Graphics：--dpi 强制时按该分辨率测量（与布局同比例）；不释放
             Graphics g = MeasureGraphics();
@@ -765,7 +954,7 @@ namespace CnUs
                 using (Font fValue = Theme.FontBold(15f))
                 using (Font fMonth = Theme.Font(9f))
                 {
-                    for (int si = 0; si < 4; si++)
+                    for (int si = 0; si < 5; si++)
                     {
                         Rectangle cb = _cards[si].Bounds;
                         SizeF nsz = g.MeasureString(_cards[si].Title, fName);
@@ -934,12 +1123,70 @@ namespace CnUs
             }
         }
 
+        /// <summary>--dump-state 的 index 节（§11）：内置日线的行数/首末日期/末日收盘/
+        /// 内置 CSV 整文件 sha256（X1 整文件同一性）、加载失败原因（正常 null）、
+        /// 显隐、缩放比例（数值 + 规范化文案 + 图例文字）、读数卡文案，以及
+        /// --index-date 的查询结果（该日或其最近交易日的收盘与曲线像素位置）。
+        /// 像素换算与真实绘制共用 EnsurePlotRect + EnsureYRange + XOf/YOf。</summary>
+        private string BuildIndexJson()
+        {
+            StringBuilder b = new StringBuilder(320);
+            b.Append("{");
+            b.Append("\"rows\": ").Append(_index.Count);
+            if (_index.Count > 0)
+            {
+                b.Append(", \"first_date\": ").Append(Json.Q(IndexSeries.DateText(_index.Dates[0])));
+                b.Append(", \"last_date\": ").Append(Json.Q(IndexSeries.DateText(_index.Dates[_index.Count - 1])));
+                b.Append(", \"last_close\": ").Append(_index.Closes[_index.Count - 1]
+                    .ToString("R", CultureInfo.InvariantCulture));
+            }
+            else
+            {
+                b.Append(", \"first_date\": null, \"last_date\": null, \"last_close\": null");
+            }
+            b.Append(", \"csv_sha256\": ").Append(_index.CsvSha256 == null ? "null" : Json.Q(_index.CsvSha256));
+            b.Append(", \"error\": ").Append(_index.Error == null ? "null" : Json.Q(_index.Error));
+            b.Append(", \"visible\": ").Append(_chart.IndexVisible ? "true" : "false");
+            b.Append(", \"scale\": ").Append(_chart.IndexScale.ToString("R", CultureInfo.InvariantCulture));
+            b.Append(", \"scale_text\": ").Append(Json.Q(ScaleUtil.Text(_chart.IndexScale)));
+            b.Append(", \"legend_text\": ")
+              .Append(_index.Loaded ? Json.Q(ScaleUtil.LegendText(_chart.IndexScale)) : "null");
+            b.Append(", \"card_value_text\": ").Append(Json.Q(_cards[4].ValueText));
+            b.Append(", \"card_date_text\": ").Append(Json.Q(_cards[4].MonthText));
+            // --index-date 查询：该日或其最近交易日的收盘 + 曲线像素位置（X2 像素断言依据）
+            if (_indexQueryDate >= 0 && _index.Loaded)
+            {
+                int j = _index.IndexOnOrBefore(_indexQueryDate);
+                if (j >= 0)
+                {
+                    float px, py;
+                    bool ok = _chart.TryGetIndexPointPixel(_indexQueryDate, out px, out py);
+                    b.Append(", \"queried\": {\"date\": ").Append(Json.Q(IndexSeries.DateText(_index.Dates[j])));
+                    b.Append(", \"close\": ").Append(_index.Closes[j]
+                        .ToString("R", CultureInfo.InvariantCulture));
+                    b.Append(", \"x_pixel\": ").Append(ok ? px.ToString("0.##", CultureInfo.InvariantCulture) : "null");
+                    b.Append(", \"y_pixel\": ").Append(ok ? py.ToString("0.##", CultureInfo.InvariantCulture) : "null");
+                    b.Append("}");
+                }
+                else
+                {
+                    b.Append(", \"queried\": {\"date\": null, \"close\": null, \"x_pixel\": null, \"y_pixel\": null}");
+                }
+            }
+            else
+            {
+                b.Append(", \"queried\": null");
+            }
+            b.Append("}");
+            return b.ToString();
+        }
+
         /// <summary>--dump-state 输出（stdout, UTF-8）：供 tests/exe_selftest.py 断言。</summary>
         public string BuildDumpState()
         {
             StringBuilder b = new StringBuilder(96 * 1024);
             b.Append("{\n");
-            b.Append("  \"exe\": \"观澜 1.1（第2段·联网更新）\",\n");
+            b.Append("  \"exe\": \"观澜 1.2（第3段·深证成指）\",\n");
             // 独审（测试覆盖缺口2）：窗体标题/界面标题的运行时读数——window_text 是区间串
             // （如「近5年」），不是窗体 Text；dist 与源码脱节时源码文本断言抓不到。
             // 纯新增调试输出字段，不改界面行为/数据格式/版本号。
@@ -978,6 +1225,17 @@ namespace CnUs
             // ValueChanged 不触发（值未变化），是否置位只能从这里观察（测试断言用）
             b.Append("  \"custom_from_touched\": ").Append(_customFromTouched ? "true" : "false").Append(",\n");
             b.Append("  \"custom_to_touched\": ").Append(_customToTouched ? "true" : "false").Append(",\n");
+            // §11：index 节。像素换算前先按当前布局尺寸算好绘图区矩形与纵轴范围
+            // （与 --zoom/--pan 同一 EnsurePlotRect 路径；EnsureYRange 与绘制共用）
+            _chart.EnsurePlotRect(MeasureGraphics());
+            _chart.EnsureYRange();
+            b.Append("  \"index\": ").Append(BuildIndexJson()).Append(",\n");
+            // §11：最近一次完整 OnPaint 的耗时（--screenshot + --dump-state 组合运行后
+            // 有值；纯 dump 未绘制为 null）——性能取证（几十毫秒内）
+            b.Append("  \"paint_ms\": ")
+             .Append(_chart.LastPaintMs >= 0.0
+                 ? _chart.LastPaintMs.ToString("0.##", CultureInfo.InvariantCulture) : "null")
+             .Append(",\n");
             b.Append("  \"user_data\": ").Append(BuildUserDataJson()).Append(",\n");
             b.Append("  \"update_button\": {\"enabled\": ")
              .Append(_btnUpdate.Enabled ? "true" : "false")
@@ -992,7 +1250,26 @@ namespace CnUs
                     if (si > 0) b.Append(", ");
                     b.Append(Json.Q(DataStore.SeriesNames[si])).Append(": ").Append(Json.Str(_store.Values[si][i]));
                 }
-                b.Append("}},\n");
+                b.Append("}");
+                // §11 S6：悬停月份的指数行——不晚于该月月末的最近交易日 + 原始点位
+                if (_index.Loaded)
+                {
+                    int key = _store.Rows[i].MonthKey;
+                    int yEnd = MonthUtil.Year(key), mEnd = MonthUtil.Month(key);
+                    int q = yEnd * 10000 + mEnd * 100 + DateTime.DaysInMonth(yEnd, mEnd);
+                    int j = _index.IndexOnOrBefore(q);
+                    if (j >= 0)
+                        b.Append(", \"index\": {\"date\": ").Append(Json.Q(IndexSeries.DateText(_index.Dates[j])))
+                         .Append(", \"close\": ").Append(_index.Closes[j].ToString("R", CultureInfo.InvariantCulture))
+                         .Append("}");
+                    else
+                        b.Append(", \"index\": null");
+                }
+                else
+                {
+                    b.Append(", \"index\": null");
+                }
+                b.Append("},\n");
             }
             else
             {
@@ -1020,12 +1297,12 @@ namespace CnUs
             }
             b.Append("  },\n");
             b.Append("  \"cards\": [\n");
-            for (int si = 0; si < 4; si++)
+            for (int si = 0; si < 5; si++)
             {
-                b.Append("    {\"name\": ").Append(Json.Q(DataStore.SeriesNames[si]));
+                b.Append("    {\"name\": ").Append(Json.Q(si < 4 ? DataStore.SeriesNames[si] : IndexSeries.Name));
                 b.Append(", \"value_text\": ").Append(Json.Q(_cards[si].ValueText));
                 b.Append(", \"month_text\": ").Append(Json.Q(_cards[si].MonthText));
-                b.Append(si < 3 ? "},\n" : "}\n");
+                b.Append(si < 4 ? "},\n" : "}\n");
             }
             b.Append("  ],\n");
             b.Append("  \"table\": {\"months\": [");

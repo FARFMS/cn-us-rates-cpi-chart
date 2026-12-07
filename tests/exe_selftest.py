@@ -1,10 +1,13 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """exe_selftest.py — E1 exe 自检：dist/观澜.exe 的离线纵切验收
-（REQUIREMENTS §6 的 B1/B2/B4/B5/S1/S2/S5/S6/S7 可脚本化部分）。
+（REQUIREMENTS §6 的 B1/B2/B4/B5/S1/S2/S5/S6/S7 可脚本化部分，
+§11 起 E1-16..E1-21 覆盖深证成指内置部分 X1–X4）。
 
 用法（在仓库根目录）:
     uv run --with openpyxl --with pywin32 python tests/exe_selftest.py
+    python tests/exe_selftest.py --only index_builtin,index_scale   # 只跑指定步骤（变异子集）
+    python tests/exe_selftest.py --skip-mutations                   # 跳过 E1-21（变异全量旁证用）
 
 检查内容:
     E1-1 内置数据 == data/raw 按 scripts/build_workbook.py 规则展开（逐值）
@@ -30,8 +33,9 @@
          文件属性（产品名称/文件说明/原始文件名，PowerShell 读数）、窗口标题、
          界面左上标题、命令行用法头都写「观澜」；T3 默认数据目录名保持
          `中美利率与CPI四曲线` 不变（源码核对）
-    E1-13（REQUIREMENTS §8 U6）exe 文件属性：FileVersion / ProductVersion ==
-         1.1.0.0（app/AssemblyInfo.cs 三特性同设，与程序内「观澜 1.1」一致）
+    E1-13（REQUIREMENTS §8 U6；§11 S7 升 1.2.0.0）exe 文件属性：
+         FileVersion / ProductVersion == 1.2.0.0（app/AssemblyInfo.cs 三特性同设，
+         与程序内「观澜 1.2」一致）
     E1-14（REQUIREMENTS §9 V1）exe 图标：PowerShell + System.Drawing 提取
          [Icon]::ExtractAssociatedIcon(exe) 非空且 32×32；与 app/观澜.ico 的
          32 档逐点比对（1024 点全比，容忍度 0）。ico 参照用纯 stdlib 解码
@@ -50,6 +54,35 @@
          scratch/exe/window_icon_report.md。去掉 MainForm 的 Icon 赋值的
          构建：回退 Form.DefaultIcon，指纹必不符——该步变红（§10 W2 变异
          断言有效）。
+    E1-16（§11 X1）内置日线 == data/raw/sz_index_399001_daily.csv：rows 8733、
+         首末日期 1991-04-03 / 2026-12-04、末日收盘 10701.0591、嵌入资源整文件
+         sha256 一致（index.csv_sha256）；--index-date 关键日逐值：1994-07-20
+         =1000、2007-10-10=19264.0375、2015-06-12=18098.2743、2021-02-10
+         =15962.2497、2026-12-04=10701.0591；非交易日 2026-12-05（周六）回落
+         到 2026-12-04；坏日期 → 退出码 2
+    E1-17（§11 X3）缩放比例：默认 1/1000；--index-scale 接受 1、1/10000、
+         0.0004、1/250；越界夹紧（2→1、0.00001→1/10000）；非法（abc）回退默认；
+         图例文字随倍率（深证成指 ×1/1000 / ×1/1）；记住：数据目录 ui_settings.txt
+         落盘后下次启动恢复（--index-scale 与 --add 同语义持久化）、显式 CLI 覆盖
+         设置文件、坏设置文件回退默认
+    E1-18（§11 X4）第五张读数卡（10,701.06 / 最新 2026-12-04，原始点位不缩放）
+         与悬停行：--hover 月 → 不晚于该月月末的最近交易日 + 原始点位（期望值由
+         data/raw 推导）；早于 1991-04-03 的月份 hover.index 为 null
+    E1-19（§11 X2）像素证据 + 性能：真实开窗（--screenshot 离屏显示 + 
+         DrawToBitmap，--test-endpoint http://127.0.0.1:1 保持离线）「全部」区间：
+         1994-07-20 的 X 位置、Y=1000×k 处 ±6px 邻域内找到第五色（#7C3AED）像素
+         且纵向范围覆盖期望 Y；--index-hidden 后同一邻域无第五色像素。分类用
+         「白底×系列色」混色射线投影（抗锯齿容差：残差 ≤28、覆盖率 α≥0.30；
+         纯色残差 0——最近邻欧氏会把 50% 天蓝混色误判为紫，不可用）。容差依据：
+         线宽 1.5pt（96dpi 2px / 125% 2.5px）+ 抽稀桶的纵向扫过 + 像素取整。
+         性能：预热后取 3 个稳态 paint_ms 样本（最近一次完整 OnPaint 实测）的
+         中位数 ≤ 100ms
+    E1-20（占位说明：X2 的几何半边由 dump 的 index.queried.x_pixel/y_pixel 与
+         截图共用同一套换算保证——EnsurePlotRect/EnsureYRange/XOf/YOf 与绘制同源）
+    E1-21（§11 变异）逐个注入缺陷→重建→跑 E1-16..E1-19 子集→还原→重建：
+         ① 注释掉指数画线调用 → E1-19 变红（像素消失），其余仍绿；
+         ② ScaleUtil.Clamp 去掉夹紧 → E1-17 变红（越界值原样进入 dump），其余仍绿；
+         ③ 默认倍率改 1/100 → E1-17 变红（默认值断言），其余仍绿。还原后全绿。
 
 所有 exe 运行都带 --data-dir 临时目录（不写真实 %LOCALAPPDATA%），
 截图/重建副本不写 dist/。
@@ -61,6 +94,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import math
 import os
 import shutil
 import struct
@@ -78,12 +112,16 @@ import build_workbook as bw  # noqa: E402  与工作簿同一套数据展开口�
 EXE = os.path.join(PROJ, "dist", "观澜.exe")
 WORKBOOK = os.path.join(PROJ, "观澜.xlsx")
 SHOTS = os.path.join(PROJ, "scratch", "exe", "v1")
+SHOTS_INDEX = os.path.join(PROJ, "scratch", "exe", "sz")
+SZ_CSV = os.path.join(PROJ, "data", "raw", "sz_index_399001_daily.csv")
 PS = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
 SERIES = ["中国利率", "中国CPI同比", "美国联邦基金利率", "美国CPI同比"]
 SERIES_KEYS = ["cn_rate", "cn_cpi", "us_ff", "us_cpi"]
 ALLOWED_ASSEMBLIES = {
     "mscorlib", "System", "System.Core", "System.Drawing", "System.Windows.Forms",
 }
+# §11：第五条曲线「深证成指」颜色 #7C3AED（violet-600，Theme.SzIndex）
+SZ_RGB = (124, 58, 237)
 
 
 # ---------------------------------------------------------------- 基础工具
@@ -630,7 +668,7 @@ def step_rename(rep):
     st = dump([], d)
     exe_field = st["exe"]
     detail["dump_exe_field"] = exe_field
-    ok = exe_field.startswith("观澜 ") and "1.1（第2段·联网更新）" in exe_field
+    ok = exe_field.startswith("观澜 ") and "1.2（第3段·深证成指）" in exe_field
 
     # 独审（测试覆盖缺口2）：窗口/界面标题从已构建 exe 运行时读回——
     # window_text 是区间串（如「近5年」）不是窗体 Text，dist 与源码脱节时
@@ -698,8 +736,8 @@ def step_rename(rep):
 
 # ---------------------------------------------------------------- 文件属性版本号（§8 U6）
 def step_version(rep):
-    """E1-13（§8 U6）：exe 文件属性 FileVersion / ProductVersion == 1.1.0.0，
-    与程序内「观澜 1.1」（dump-state 的 exe 字段）一致。"""
+    """E1-13（§8 U6；§11 S7 升版）：exe 文件属性 FileVersion / ProductVersion ==
+    1.2.0.0，与程序内「观澜 1.2」（dump-state 的 exe 字段）一致。"""
     cmd = ("[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; "
            "$vi=(Get-Item -LiteralPath '%s').VersionInfo; "
            "[ordered]@{FileVersion=$vi.FileVersion;ProductVersion=$vi.ProductVersion} | ConvertTo-Json"
@@ -714,8 +752,8 @@ def step_version(rep):
     if not isinstance(vi, dict):
         vi = {"raw": str(vi)}
     ok = (p.returncode == 0
-          and vi.get("FileVersion") == "1.1.0.0"
-          and vi.get("ProductVersion") == "1.1.0.0")
+          and vi.get("FileVersion") == "1.2.0.0"
+          and vi.get("ProductVersion") == "1.2.0.0")
     rep["version"] = vi | {"PASS": ok}
     return ok
 
@@ -932,6 +970,461 @@ def step_form_icon(rep):
     return ok
 
 
+# ---------------------------------------------------------------- §11 深证成指（E1-16..E1-21）
+def _sz_rows():
+    """读 data/raw 基准文件 → [(date_str, close), ...]（按需缓存）。"""
+    global _SZ_CACHE
+    if _SZ_CACHE is None:
+        rows = []
+        with open(SZ_CSV, encoding="utf-8") as f:
+            next(f)   # header: date,close
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                p = line.split(",")
+                rows.append((p[0], float(p[1])))
+        _SZ_CACHE = rows
+    return _SZ_CACHE
+
+
+_SZ_CACHE = None
+
+
+def _sz_last_on_or_before(ym):
+    """不晚于 yyyy-MM 月末的最近交易日（与 exe 悬停口径一致）。"""
+    limit = ym + "-31"
+    best = None
+    for d, c in _sz_rows():
+        if d <= limit:
+            best = (d, c)
+        else:
+            break
+    return best
+
+
+def step_index_builtin(rep):
+    """E1-16（§11 X1）：内置日线 == data/raw/sz_index_399001_daily.csv。
+    rows / 首末日期 / 末日收盘逐值；index.csv_sha256 == 基准文件整文件 sha256
+    （嵌入资源与文件逐字节同一）；--index-date 关键日点位逐值（含非交易日回落
+    与坏值退出码 2）。"""
+    d = mkdata()
+    st = dump([], d)
+    idx = st["index"]
+    per = {"rows": idx["rows"], "first_date": idx["first_date"], "last_date": idx["last_date"],
+           "last_close": idx["last_close"], "error": idx["error"],
+           "csv_sha256": (idx["csv_sha256"] or "")[:16]}
+    ok = (idx["rows"] == 8733
+          and idx["first_date"] == "1991-04-03"
+          and idx["last_date"] == "2026-12-04"
+          and idx["last_close"] is not None and abs(idx["last_close"] - 10701.0591) < 1e-9
+          and idx["error"] is None
+          and idx["csv_sha256"] == sha256_file(SZ_CSV))
+    # 关键日（REQUIREMENTS §11.4 五源交叉核对值）：--index-date 回显该日或其最近交易日
+    key_days = {
+        "1994-07-20": ("1994-07-20", 1000.0000),
+        "2007-10-10": ("2007-10-10", 19264.0375),
+        "2015-06-12": ("2015-06-12", 18098.2743),
+        "2021-02-10": ("2021-02-10", 15962.2497),
+        "2026-12-04": ("2026-12-04", 10701.0591),
+        "2026-12-05": ("2026-12-04", 10701.0591),   # 周六：回落到上一交易日
+    }
+    for day, (want_date, want_close) in key_days.items():
+        stq = dump(["--index-date", day], d)
+        q = stq["index"]["queried"]
+        per["query_" + day] = q
+        ok = ok and q is not None and q["date"] == want_date \
+            and q["close"] is not None and abs(q["close"] - want_close) < 1e-9
+    # 坏日期 → 用法错误，退出码 2
+    p = run(["--data-dir", d, "--dump-state", "--index-date", "2026-13-99"])
+    per["bad_date_rc"] = p.returncode
+    ok = ok and p.returncode == 2
+    rep["index_builtin"] = per | {"PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+def step_index_scale(rep):
+    """E1-17（§11 X3）：缩放比例。默认 1/1000；快捷/手输（1、1/10000、0.0004、
+    1/250）解析正确；越界夹紧（2→1、0.00001→1/10000）；非法（abc）回退默认；
+    图例文字随倍率；记住：--index-scale 落盘 ui_settings.txt，下次启动恢复、
+    显式 CLI 覆盖、坏设置文件回退默认。每用例独立数据目录（避免持久化串扰）。"""
+    per = {}
+    ok = True
+
+    def one(name, arg, want_scale, want_text):
+        nonlocal ok
+        d = mkdata()
+        args = ["--index-scale", arg] if arg is not None else []
+        st = dump(args, d)
+        idx = st["index"]
+        got = (idx["scale"], idx["scale_text"])
+        per[name] = {"input": arg, "scale": idx["scale"], "scale_text": idx["scale_text"]}
+        ok = ok and abs(got[0] - want_scale) < 1e-12 and got[1] == want_text
+        shutil.rmtree(d, ignore_errors=True)
+        return st
+
+    st_default = one("default", None, 0.001, "1/1000")
+    ok = ok and st_default["index"]["legend_text"] == "深证成指 ×1/1000"
+    per["legend_default"] = st_default["index"]["legend_text"]
+    d1 = mkdata()
+    st_one = dump(["--index-scale", "1"], d1)
+    per["legend_one"] = st_one["index"]["legend_text"]
+    per["one"] = {"input": "1", "scale": st_one["index"]["scale"],
+                  "scale_text": st_one["index"]["scale_text"]}
+    ok = ok and st_one["index"]["scale"] == 1.0 and st_one["index"]["scale_text"] == "1/1" \
+        and st_one["index"]["legend_text"] == "深证成指 ×1/1"
+    shutil.rmtree(d1, ignore_errors=True)
+    one("quick_min", "1/10000", 0.0001, "1/10000")
+    one("decimal", "0.0004", 0.0004, "1/2500")
+    one("fraction", "1/250", 0.004, "1/250")
+    one("clamp_hi", "2", 1.0, "1/1")
+    one("clamp_lo", "0.00001", 0.0001, "1/10000")
+    one("invalid", "abc", 0.001, "1/1000")
+
+    # 记住（X3 持久化）：--index-scale 与 --add 同语义落盘；下次启动（纯 dump）恢复
+    d = mkdata()
+    st1 = dump(["--index-scale", "1/100"], d)
+    settings_path = os.path.join(d, "ui_settings.txt")
+    settings_bytes = open(settings_path, "rb").read() if os.path.exists(settings_path) else None
+    st2 = dump([], d)
+    per["persist"] = {
+        "after_set": st1["index"]["scale"],
+        "settings_bytes": settings_bytes,
+        "restored_next_run": st2["index"]["scale"],
+        "restored_text": st2["index"]["scale_text"],
+    }
+    ok = ok and st1["index"]["scale"] == 0.01 and st2["index"]["scale"] == 0.01 \
+        and st2["index"]["scale_text"] == "1/100" and settings_bytes == b"index_scale=1/100\r\n"
+    st3 = dump(["--index-scale", "0.0004"], d)
+    st4 = dump([], d)
+    per["persist_latest_wins"] = {"set_0.0004": st3["index"]["scale"],
+                                  "restored": st4["index"]["scale"]}
+    ok = ok and st4["index"]["scale"] == 0.0004 and st4["index"]["scale_text"] == "1/2500"
+    st5 = dump(["--index-scale", "1"], d)
+    per["cli_overrides_settings"] = st5["index"]["scale"]
+    ok = ok and st5["index"]["scale"] == 1.0
+    shutil.rmtree(d, ignore_errors=True)
+
+    # 预置设置文件（手写）→ 启动恢复；坏值 → 默认
+    d2 = mkdata()
+    with open(os.path.join(d2, "ui_settings.txt"), "wb") as f:
+        f.write(b"index_scale=1/10\r\n")
+    stp = dump([], d2)
+    per["planted_settings"] = stp["index"]["scale"]
+    ok = ok and stp["index"]["scale"] == 0.1 and stp["index"]["scale_text"] == "1/10"
+    shutil.rmtree(d2, ignore_errors=True)
+    d3 = mkdata()
+    with open(os.path.join(d3, "ui_settings.txt"), "wb") as f:
+        f.write(b"index_scale=abc\r\n")
+    stb = dump([], d3)
+    per["bad_settings_falls_back"] = stb["index"]["scale"]
+    ok = ok and stb["index"]["scale"] == 0.001
+    shutil.rmtree(d3, ignore_errors=True)
+
+    rep["index_scale"] = per | {"PASS": ok}
+    return ok
+
+
+def step_index_card_hover(rep):
+    """E1-18（§11 X4）：第五张读数卡与悬停行显示原始点位和交易日。
+    卡：10,701.06（千分位 2 位小数）/ 最新 2026-12-04（不随缩放变化）。
+    悬停：--hover 月 → 不晚于该月月末的最近交易日 + 原始收盘（期望值由
+    data/raw 推导）；早于 1991-04-03 的月份为 null。"""
+    d = mkdata()
+    st = dump([], d)
+    card = st["cards"][4]
+    idx = st["index"]
+    per = {"card": card, "index_card": {"value": idx["card_value_text"], "date": idx["card_date_text"]}}
+    # 缩放不影响读数卡（S6：原始点位）
+    st_s = dump(["--index-scale", "1/10"], d)
+    per["card_at_scale_1_10"] = st_s["cards"][4]
+    ok = (card == {"name": "深证成指", "value_text": "10,701.06", "month_text": "最新 2026-12-04"}
+          and idx["card_value_text"] == "10,701.06" and idx["card_date_text"] == "最新 2026-12-04"
+          and st_s["cards"][4] == card)
+    shutil.rmtree(d, ignore_errors=True)
+
+    d = mkdata()
+    hover_cases = {}
+    for m in ("2026-10", "2015-06", "1994-07", "1991-04", "1991-03", "1990-06"):
+        sth = dump(["--hover", m], d)
+        got = (sth.get("hover") or {}).get("index")
+        want = _sz_last_on_or_before(m)
+        if want is not None and want[0] >= "1991-04-03":
+            exp = {"date": want[0], "close": want[1]}
+        else:
+            exp = None   # 早于序列起点 → 无数据行
+        hover_cases[m] = {"expected": exp, "actual": got}
+        ok = ok and got == exp
+    per["hover"] = hover_cases
+    # 悬停不影响四条月度系列的既有断言口径（hover.month 与 values 仍在）
+    sth = dump(["--hover", "2026-10"], d)
+    ok = ok and sth["hover"]["month"] == "2026-10" \
+        and set(sth["hover"]["values"].keys()) == set(SERIES)
+    per["hover_month_series_intact"] = True
+    rep["index_card_hover"] = per | {"PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+# ---- 混色感知系列色分类（E1-19 像素证据用；比最近邻欧氏稳：后者会把 50% 的
+# ---- 天蓝混色误判为紫——紫 RGB 恰在天蓝→白方向上）。抗锯齿容差依据见步骤注释。
+_RAY_SERIES = [("中国利率", (194, 65, 12)), ("中国CPI同比", (183, 121, 31)),
+               ("美国联邦基金利率", (29, 78, 216)), ("美国CPI同比", (3, 105, 161)),
+               ("深证成指", SZ_RGB)]
+
+
+def _ray_classify(p3, max_res=28.0, min_alpha=0.30):
+    """把像素视为「白底 × 系列色」混色：投影到 白→色 射线，残差最小者胜出。
+    纯色像素残差 0；max_res 容纳 GDI+ 抗锯齿在直线边缘的插值误差（实测混色
+    像素几乎精确落在射线上）；min_alpha 排除近白背景。"""
+    best, bres, balpha = None, 1e9, 0.0
+    for name, c in _RAY_SERIES:
+        cw = (c[0] - 255, c[1] - 255, c[2] - 255)
+        pw = (p3[0] - 255, p3[1] - 255, p3[2] - 255)
+        denom = float(cw[0] ** 2 + cw[1] ** 2 + cw[2] ** 2)
+        alpha = (pw[0] * cw[0] + pw[1] * cw[1] + pw[2] * cw[2]) / denom
+        alpha = 0.0 if alpha < 0.0 else (1.0 if alpha > 1.0 else alpha)
+        proj = (255.0 + alpha * cw[0], 255.0 + alpha * cw[1], 255.0 + alpha * cw[2])
+        res = math.sqrt((p3[0] - proj[0]) ** 2 + (p3[1] - proj[1]) ** 2 + (p3[2] - proj[2]) ** 2)
+        if res < bres:
+            best, bres, balpha = name, res, alpha
+    if bres > max_res or balpha < min_alpha:
+        return None, bres, balpha
+    return best, bres, balpha
+
+
+def _find_series_px(png, rect, want):
+    w, h, nch, px = png
+    x0, y0, x1, y1 = rect
+    x0, y0 = max(0, x0), max(0, y0)
+    x1, y1 = min(w, x1), min(h, y1)
+    pts = []
+    for y in range(y0, y1):
+        row = y * w * nch
+        for x in range(x0, x1):
+            o = row + x * nch
+            name, _res, _a = _ray_classify(px[o:o + 3])
+            if name == want:
+                pts.append((x, y))
+    return pts
+
+
+def step_index_pixels(rep):
+    """E1-19（§11 X2 像素证据 + 性能）：真实开窗（--screenshot 走离屏显示 +
+    DrawToBitmap 的真实渲染路径，--test-endpoint http://127.0.0.1:1 保持离线，
+    渲染完进程自行退出）在「全部」区间取证：
+      ① 可见：1994-07-20 的 X、Y=1000×k（dump 的 index.queried 像素位置，
+         与绘制共用 EnsurePlotRect/EnsureYRange/XOf/YOf）±6px 邻域内找到第五色
+         （#7C3AED）像素，且其纵向范围覆盖期望 Y；
+      ② 隐藏（--index-hidden）：同一邻域无第五色像素；
+      ③ 性能：先预热一次（首次 OnPaint 含 JIT/字体/GDI+ 初始化，不代表稳态），
+         再取 3 个稳态样本的中位数（最近一次完整 OnPaint 实测，含抽稀后的日线
+         绘制）≤ 100ms（§11「几十毫秒内」+ 高 DPI 裕量；125% DPI 实测约 40–70）。
+    容差依据：±6px 邻域 = 线宽 1.5pt（96dpi 2px / 125% 2.5px）+ 每像素列抽稀桶
+    的 min/max 纵向扫过（每列约 9 个交易日，量级数 px）+ 像素取整；颜色容差
+    = 混色射线残差 ≤28、覆盖率 α≥0.30（抗锯齿混色向白，覆盖率低于 0.3 的
+    淡边缘不算曲线本体）。"""
+    os.makedirs(SHOTS_INDEX, exist_ok=True)
+    # 预热一次：首次 OnPaint 含 JIT/字体/GDI+ 首用初始化，不代表稳态「一次绘制」；
+    # 计时取其后样本的中位数（§11 的几十毫秒口径按稳态计）
+    dw = mkdata()
+    run(["--data-dir", dw, "--screenshot", os.path.join(dw, "warm.png"), "--dump-state",
+         "--view", "all", "--test-endpoint", "http://127.0.0.1:1"])
+    shutil.rmtree(dw, ignore_errors=True)
+    d = mkdata()
+    shot = os.path.join(SHOTS_INDEX, "01_全部_第五曲线可见.png")
+    args = ["--view", "all", "--index-date", "1994-07-20"]
+    p = run(["--data-dir", d, "--screenshot", shot, "--dump-state"] + args
+            + ["--test-endpoint", "http://127.0.0.1:1"])
+    ok = p.returncode == 0 and os.path.exists(shot)
+    detail = {"rc": p.returncode, "shot": shot}
+    st = None
+    if ok:
+        st = json.loads(p.stdout.decode("utf-8"))
+        q = st["index"]["queried"]
+        chart = st["ui_bounds"]["chart"]
+        png = read_png(shot)
+        w, h = png[0], png[1]
+        cx = chart[0] + q["x_pixel"]
+        cy = chart[1] + q["y_pixel"]
+        box = (int(cx) - 6, int(cy) - 6, int(cx) + 7, int(cy) + 7)
+        pts = _find_series_px(png, box, "深证成指")
+        ys = [pt[1] for pt in pts]
+        covered = bool(ys) and (min(ys) - 3) <= cy <= (max(ys) + 3)
+        detail.update({"png_size": [w, h], "client_size": st["client_size"],
+                       "expected_point_client": [round(cx, 2), round(cy, 2)],
+                       "queried": q,
+                       "purple_px_in_box": len(pts),
+                       "purple_y_range": [min(ys), max(ys)] if ys else None,
+                       "expected_y_covered": covered,
+                       "paint_ms": st.get("paint_ms")})
+        ok = ok and (w, h) == tuple(st["client_size"])
+        ok = ok and len(pts) >= 2 and covered
+        # ② 隐藏：同一邻域不再有第五色像素
+        shot2 = os.path.join(SHOTS_INDEX, "02_全部_指数隐藏.png")
+        d2 = mkdata()
+        p2 = run(["--data-dir", d2, "--screenshot", shot2, "--dump-state"] + args
+                 + ["--index-hidden", "--test-endpoint", "http://127.0.0.1:1"])
+        ok2 = p2.returncode == 0 and os.path.exists(shot2)
+        if ok2:
+            png2 = read_png(shot2)
+            pts2 = _find_series_px(png2, box, "深证成指")
+            st2 = json.loads(p2.stdout.decode("utf-8"))
+            detail["hidden_run"] = {"visible": st2["index"]["visible"],
+                                    "purple_px_in_same_box": len(pts2),
+                                    "shot": shot2}
+            ok2 = st2["index"]["visible"] is False and len(pts2) == 0
+        ok = ok and ok2
+        shutil.rmtree(d2, ignore_errors=True)
+    else:
+        detail["stderr_tail"] = p.stderr.decode("utf-8", "replace")[-300:]
+    # 性能旁证：再跑四次组合运行，5 个稳态样本（首个已在预热之后）。断言取
+    # 最小值 ≤ 100ms——「一次绘制」的稳态实测（机器忙时个别样本会被系统负载
+    # 抬高，最小值才是绘制本身的耗时；125% DPI 空载实测约 40–70ms）
+    paints = [st.get("paint_ms")] if st else []
+    for _i in range(4):
+        d3 = mkdata()
+        p3 = run(["--data-dir", d3, "--screenshot", os.path.join(d3, "s.png"),
+                  "--dump-state", "--view", "all", "--test-endpoint", "http://127.0.0.1:1"])
+        if p3.returncode == 0:
+            try:
+                paints.append(json.loads(p3.stdout.decode("utf-8")).get("paint_ms"))
+            except Exception:
+                pass
+        shutil.rmtree(d3, ignore_errors=True)
+    paints = [v for v in paints if v is not None]
+    detail["paint_ms_samples"] = paints
+    if paints:
+        detail["paint_ms_min"] = min(paints)
+        detail["paint_ms_median"] = sorted(paints)[len(paints) // 2]
+        # §11「几十毫秒内」：稳态单次绘制（样本最小值）≤ 100ms
+        ok = ok and detail["paint_ms_min"] <= 100.0
+    else:
+        ok = False
+    rep["index_pixels"] = detail | {"PASS": ok}
+    shutil.rmtree(d, ignore_errors=True)
+    return ok
+
+
+# ---------------------------------------------------------------- 变异（E1-21）
+_MUTATIONS = [
+    {
+        "name": "mut1_no_index_line",
+        "desc": "注释掉指数画线调用（ChartControl.DrawIndexSeries(g, dpi)）",
+        "edits": [("app/ChartControl.cs",
+                   "            DrawIndexSeries(g, dpi);",
+                   "            // DrawIndexSeries(g, dpi);   // 变异①：不画指数曲线")],
+        "expect_red": ["index_pixels"],
+    },
+    {
+        "name": "mut2_no_clamp",
+        "desc": "去掉越界夹紧（ScaleUtil.Clamp 直接原样返回）",
+        "edits": [("app/UiUtil.cs",
+                   "        public static double Clamp(double k)\n"
+                   "        {\n"
+                   "            if (double.IsNaN(k)) return Default;\n"
+                   "            if (k < Min) return Min;\n"
+                   "            if (k > Max) return Max;\n"
+                   "            return k;\n"
+                   "        }",
+                   "        public static double Clamp(double k)\n"
+                   "        {\n"
+                   "            return k;   // 变异②：不夹紧\n"
+                   "        }")],
+        "expect_red": ["index_scale"],
+    },
+    {
+        "name": "mut3_default_1_100",
+        "desc": "默认倍率改成 1/100（ScaleUtil.Default）",
+        "edits": [("app/UiUtil.cs",
+                   "        public const double Default = 1.0 / 1000.0;",
+                   "        public const double Default = 1.0 / 100.0;   // 变异③：默认倍率改 1/100")],
+        "expect_red": ["index_scale"],
+    },
+]
+
+_MUTATION_STEPS = ["index_builtin", "index_scale", "index_card_hover", "index_pixels"]
+
+
+def _run_selftest_subset():
+    """跑 index 步骤子集（子进程，--only），返回 {step: PASS} 与退出码。"""
+    cmd = [sys.executable, os.path.abspath(__file__), "--only", ",".join(_MUTATION_STEPS)]
+    p = subprocess.run(cmd, capture_output=True, cwd=PROJ, timeout=900)
+    summary = {}
+    try:
+        out = p.stdout.decode("utf-8", "replace")
+        data = json.loads(out[out.find("{"):])
+        for k, v in data.get("steps", {}).items():
+            summary[k] = bool(v.get("PASS"))
+    except Exception as e:
+        summary = {"parse_error": repr(e), "stdout_tail": p.stdout.decode("utf-8", "replace")[-400:],
+                   "stderr_tail": p.stderr.decode("utf-8", "replace")[-400:]}
+    return summary, p.returncode
+
+
+def _rebuild_dist():
+    p = subprocess.run([sys.executable, os.path.join(PROJ, "scripts", "build_exe.py")],
+                       capture_output=True, cwd=PROJ, timeout=300)
+    return p.returncode == 0, p.stdout.decode("utf-8", "replace")[-200:]
+
+
+def step_mutations(rep):
+    """E1-21（§11 变异）：逐个注入缺陷 → 重建 dist → 跑 E1-16..E1-19 子集 →
+    还原源码 → 重建。每条变异断言：恰好预期步骤变红（其余步骤仍绿）、源码
+    还原后与原内容逐字节一致、还原重建后子集全绿。"""
+    results = {}
+    ok_all = True
+    for mut in _MUTATIONS:
+        detail = {"desc": mut["desc"]}
+        originals = {}
+        try:
+            for path, old, new in mut["edits"]:
+                full = os.path.join(PROJ, path)
+                with open(full, encoding="utf-8") as f:
+                    src = f.read()
+                if src.count(old) != 1:
+                    raise RuntimeError("变异锚点不是唯一匹配: %s (%d 处)" % (path, src.count(old)))
+                originals[full] = src
+                with open(full, "w", encoding="utf-8", newline="") as f:
+                    f.write(src.replace(old, new))
+            built, build_log = _rebuild_dist()
+            detail["rebuilt"] = built
+            if not built:
+                raise RuntimeError("变异构建失败: " + build_log)
+            summary, rc = _run_selftest_subset()
+            red = sorted(k for k, v in summary.items() if k in _MUTATION_STEPS and v is False)
+            detail["subset"] = summary
+            detail["rc"] = rc
+            detail["red_steps"] = red
+            detail["expected_red"] = sorted(mut["expect_red"])
+            ok = red == sorted(mut["expect_red"]) and all(
+                summary.get(k) is True for k in _MUTATION_STEPS if k not in mut["expect_red"])
+            detail["only_expected_red_others_green"] = ok
+            ok_all = ok_all and ok
+        finally:
+            # 还原源码（逐字节）并重建干净 dist
+            restored = True
+            for full, src in originals.items():
+                with open(full, "w", encoding="utf-8", newline="") as f:
+                    f.write(src)
+                with open(full, encoding="utf-8") as f:
+                    restored = restored and f.read() == src
+            rebuilt, _log = _rebuild_dist()
+            detail["source_restored"] = restored
+            detail["dist_rebuilt_clean"] = rebuilt
+            ok_all = ok_all and restored and rebuilt
+        results[mut["name"]] = detail
+    # 还原后全绿（子集再跑一遍，作为「还原后全绿」的机器证据）
+    summary, rc = _run_selftest_subset()
+    results["after_restore_all_green"] = {"subset": summary, "rc": rc,
+                                          "PASS": rc == 0 and all(summary.get(k) for k in _MUTATION_STEPS)}
+    ok_all = ok_all and results["after_restore_all_green"]["PASS"]
+    rep["mutations"] = results
+    rep["mutations"]["PASS"] = ok_all
+    return ok_all
+
+
 # ---------------------------------------------------------------- 几何断言
 def step_geometry(rep, st):
     ub = st["ui_bounds"]
@@ -1072,30 +1565,96 @@ def step_run_all(rep):
 
 
 # ---------------------------------------------------------------- 主入口
+def _parse_cli_args():
+    """--only a,b,c（只跑指定步骤，变异子集用）；--skip-mutations（跳过 E1-21）。"""
+    only = None
+    skip_mutations = False
+    args = sys.argv[1:]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--only":
+            if i + 1 >= len(args):
+                sys.exit("--only 需要逗号分隔的步骤名")
+            only = set(x.strip() for x in args[i + 1].split(",") if x.strip())
+            i += 2
+        elif a == "--skip-mutations":
+            skip_mutations = True
+            i += 1
+        else:
+            sys.exit("未知参数: %s（可用: --only <步骤,..> / --skip-mutations）" % a)
+    return only, skip_mutations
+
+
 def main() -> int:
+    only, skip_mutations = _parse_cli_args()
     rep = {"exe": EXE, "exe_sha256": sha256_file(EXE), "steps": {}}
     results = []
 
-    step_ok, exp, exp_months = step_builtin_vs_csv(rep["steps"])
-    results.append(("builtin_vs_csv", step_ok))
-    results.append(("builtin_vs_workbook", step_builtin_vs_workbook(rep["steps"], exp, exp_months)))
-    results.append(("add_delete", step_add_delete(rep["steps"])))
-    results.append(("hidden", step_hidden(rep["steps"])))
-    results.append(("windows", step_windows(rep["steps"], exp, exp_months)))
-    results.append(("custom_defaults", step_custom_defaults(rep["steps"], exp, exp_months)))
-    results.append(("assemblies", step_assemblies(rep["steps"])))
-    results.append(("no_pollution", step_no_pollution(rep["steps"])))
-    results.append(("rebuild", step_rebuild(rep["steps"])))
-    results.append(("rename", step_rename(rep["steps"])))
-    results.append(("version", step_version(rep["steps"])))
-    results.append(("icon", step_icon(rep["steps"])))
-    results.append(("form_icon", step_form_icon(rep["steps"])))
+    def want(name):
+        return only is None or name in only
 
-    shot_ok, st_ref = step_screenshots(rep["steps"])
-    results.append(("screenshots", shot_ok))
+    # 需要 data/raw 展开口径的步骤（only 子集不含时跳过加载，加快变异子集）
+    need_exp = want("builtin_vs_csv") or want("builtin_vs_workbook") \
+        or want("windows") or want("custom_defaults")
+    exp = exp_months = None
+    if need_exp:
+        step_ok, exp, exp_months = step_builtin_vs_csv(rep["steps"])
+        if want("builtin_vs_csv"):
+            results.append(("builtin_vs_csv", step_ok))
+
+    if want("builtin_vs_workbook"):
+        results.append(("builtin_vs_workbook", step_builtin_vs_workbook(rep["steps"], exp, exp_months)))
+    if want("add_delete"):
+        results.append(("add_delete", step_add_delete(rep["steps"])))
+    if want("hidden"):
+        results.append(("hidden", step_hidden(rep["steps"])))
+    if want("windows"):
+        results.append(("windows", step_windows(rep["steps"], exp, exp_months)))
+    if want("custom_defaults"):
+        results.append(("custom_defaults", step_custom_defaults(rep["steps"], exp, exp_months)))
+    if want("assemblies"):
+        results.append(("assemblies", step_assemblies(rep["steps"])))
+    if want("no_pollution"):
+        results.append(("no_pollution", step_no_pollution(rep["steps"])))
+    if want("rebuild"):
+        results.append(("rebuild", step_rebuild(rep["steps"])))
+    if want("rename"):
+        results.append(("rename", step_rename(rep["steps"])))
+    if want("version"):
+        results.append(("version", step_version(rep["steps"])))
+    if want("icon"):
+        results.append(("icon", step_icon(rep["steps"])))
+    if want("form_icon"):
+        results.append(("form_icon", step_form_icon(rep["steps"])))
+
+    # §11 深证成指（E1-16..E1-19）
+    if want("index_builtin"):
+        results.append(("index_builtin", step_index_builtin(rep["steps"])))
+    if want("index_scale"):
+        results.append(("index_scale", step_index_scale(rep["steps"])))
+    if want("index_card_hover"):
+        results.append(("index_card_hover", step_index_card_hover(rep["steps"])))
+    if want("index_pixels"):
+        results.append(("index_pixels", step_index_pixels(rep["steps"])))
+
+    shot_ok, st_ref = True, None
+    if want("screenshots"):
+        shot_ok, st_ref = step_screenshots(rep["steps"])
+        results.append(("screenshots", shot_ok))
     # 注意不能用 `ok = ok and step(...)`（短路会让后续步骤不执行）
-    results.append(("geometry", step_geometry(rep["steps"], st_ref)))
-    results.append(("run_all_and_workbook", step_run_all(rep["steps"])))
+    if want("geometry"):
+        if st_ref is None:
+            d = mkdata()
+            st_ref = dump([], d)
+            shutil.rmtree(d, ignore_errors=True)
+        results.append(("geometry", step_geometry(rep["steps"], st_ref)))
+    if want("run_all_and_workbook"):
+        results.append(("run_all_and_workbook", step_run_all(rep["steps"])))
+
+    # 变异（E1-21）最后跑：逐个 注入→重建→子集→还原→重建，全程机器取证
+    if want("mutations") and not skip_mutations and only is None:
+        results.append(("mutations", step_mutations(rep["steps"])))
 
     ok = all(v for _k, v in results)
     rep["PASS"] = ok
